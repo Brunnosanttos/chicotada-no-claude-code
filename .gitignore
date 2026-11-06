@@ -1,0 +1,3 @@
+# executável compilado (vai na Release, não no git)
+Chicote.exe
+*.pdb
