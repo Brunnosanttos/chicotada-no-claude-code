@@ -29,7 +29,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Chicote")]
-[assembly: AssemblyProduct("Chicotada no Claude Code")]
+[assembly: AssemblyProduct(ChicoteApp.AppInfo.Product)]
 [assembly: AssemblyVersion(ChicoteApp.AppInfo.Version)]
 [assembly: AssemblyFileVersion(ChicoteApp.AppInfo.Version)]
 
@@ -39,8 +39,9 @@ namespace ChicoteApp
     {
         // A cada atualização: aumente aqui, compile e publique uma Release com a tag "v" + Version
         // (ex.: "1.3" -> tag v1.3) e o Chicote.exe anexado. Quem tem o Chicote recebe o aviso.
-        public const string Version = "1.2";
+        public const string Version = "1.3";
         public const string Repo = "Brunnosanttos/chicotada-no-claude-code";
+        public const string Product = "Chicotada no Claude Code";
     }
 
     // -----------------------------------------------------------------
@@ -84,14 +85,115 @@ namespace ChicoteApp
             bool isNew;
             using (Mutex mutex = new Mutex(true, "Local\\ChicoteMouse_SingleInstance", out isNew))
             {
-                if (!isNew)
-                {
-                    MessageBox.Show("O Chicote já está rodando - procure o ícone perto do relógio.",
-                        "Chicote", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
+                // já tem um Chicote aberto: se for mais velho, este fecha ele e assume
+                if (!isNew && !TakeOver(mutex)) return;
                 bool quiet = Array.IndexOf(args, "--autostart") >= 0;
-                Application.Run(new TrayApp(quiet, updated));
+                Application.Run(new TrayApp(quiet, updated || !isNew));
+            }
+        }
+
+        static bool TakeOver(Mutex mutex)
+        {
+            Version mine = Updater.Current;
+            RunningCopy other = Takeover.FindRunning();
+            if (other == null || other.Version >= mine)
+            {
+                if (other != null) other.Process.Dispose();
+                string msg = other != null && other.Version > mine
+                    ? "Já está rodando um Chicote mais novo (" + Updater.Pretty(other.Version) + ") - procure o ícone perto do relógio."
+                    : "O Chicote já está rodando - procure o ícone perto do relógio.";
+                MessageBox.Show(msg, "Chicote", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
+
+            bool closed;
+            using (other.Process) closed = Takeover.Close(other.Process);
+            bool owned = false;
+            if (closed)
+            {
+                try { owned = mutex.WaitOne(5000); }
+                catch (AbandonedMutexException) { owned = true; } // a cópia velha fechou sem soltar: agora é nosso
+            }
+            if (!owned)
+            {
+                MessageBox.Show("Tem um Chicote mais antigo aberto e não consegui fechá-lo.\n" +
+                    "Feche pelo ícone perto do relógio (botão direito → Sair) e abra este de novo.",
+                    "Chicote", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return owned;
+        }
+    }
+
+    // -----------------------------------------------------------------
+    //  Abriu uma versão nova com uma mais velha rodando: a nova fecha a
+    //  velha e assume, sem ninguém precisar clicar em "Sair".
+    // -----------------------------------------------------------------
+    sealed class RunningCopy
+    {
+        public Process Process;
+        public Version Version;   // 0.0 = v1.0/v1.1, que ainda não tinham número de versão no exe
+    }
+
+    static class Takeover
+    {
+        const string ExitEventPrefix = @"Local\ChicoteMouse_Exit_";
+        static EventWaitHandle exitEvent;
+        static RegisteredWaitHandle exitWait;
+
+        // cada cópia (v1.3+) atende a um pedido para fechar direitinho (sem deixar ícone "fantasma")
+        public static void ListenForExit(Action onExit)
+        {
+            exitEvent = new EventWaitHandle(false, EventResetMode.ManualReset, ExitEventPrefix + Process.GetCurrentProcess().Id);
+            exitWait = ThreadPool.RegisterWaitForSingleObject(exitEvent, delegate { onExit(); }, null, -1, true);
+        }
+
+        // procura outro Chicote rodando nesta sessão do Windows (mesmo se o exe tiver outro nome, ex.: "Chicote (1).exe")
+        public static RunningCopy FindRunning()
+        {
+            Process self = Process.GetCurrentProcess();
+            foreach (Process p in Process.GetProcesses())
+            {
+                bool keep = false;
+                try
+                {
+                    if (p.Id == self.Id || p.SessionId != self.SessionId) continue;
+                    if (p.ProcessName.IndexOf("chicote", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    FileVersionInfo info = FileVersionInfo.GetVersionInfo(p.MainModule.FileName);
+                    Version v;
+                    if (info.ProductName == AppInfo.Product && Version.TryParse(info.FileVersion, out v)) { }
+                    else if (string.Equals(info.OriginalFilename, "Chicote.exe", StringComparison.OrdinalIgnoreCase)) v = new Version(0, 0);
+                    else continue;
+                    RunningCopy found = new RunningCopy();
+                    found.Process = p;
+                    found.Version = Updater.Normalize(v);
+                    keep = true;
+                    return found;
+                }
+                catch { }
+                finally { if (!keep) p.Dispose(); }
+            }
+            return null;
+        }
+
+        // pede para a cópia velha fechar; se ela não souber atender (v1.2 ou mais velha), encerra o processo
+        public static bool Close(Process p)
+        {
+            try
+            {
+                EventWaitHandle ev = null;
+                try { ev = EventWaitHandle.OpenExisting(ExitEventPrefix + p.Id); }
+                catch { } // versão antiga: não tem o sinal
+                if (ev != null)
+                {
+                    using (ev) ev.Set();
+                    if (p.WaitForExit(5000)) return true;
+                }
+                p.Kill();
+                return p.WaitForExit(5000);
+            }
+            catch
+            {
+                try { return p.HasExited; } catch { return false; }
             }
         }
     }
@@ -128,6 +230,11 @@ namespace ChicoteApp
         {
             ui = new Control();
             IntPtr uiHandle = ui.Handle;           // cria a janela agora, nesta thread
+            // se abrirem uma versão mais nova, ela pede para esta fechar
+            Takeover.ListenForExit(delegate
+            {
+                try { ui.BeginInvoke(new Action(ExitThread)); } catch (InvalidOperationException) { }
+            });
             weapons = new IStrike[] { WhipAnimation.Build(), HavaianaAnimation.Build() };
             weapon = ReadSetting("Arma", 0) == 1 ? 1 : 0;
             player = new WhipPlayer(weapons[weapon]);
@@ -487,7 +594,7 @@ namespace ChicoteApp
             return "v" + (v.Build > 0 ? v.ToString(3) : v.ToString(2));
         }
 
-        static Version Normalize(Version v)
+        public static Version Normalize(Version v)
         {
             return new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
         }

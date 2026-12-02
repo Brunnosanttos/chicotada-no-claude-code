@@ -37,6 +37,7 @@ Quem tem a v1.2 ou mais nova se atualiza sozinho pela Release **Latest** deste r
    - `Chicote.exe --update-test github saida.txt` com o exe novo deve responder "em dia".
    - Opcional: compile uma cópia com uma versão menor (ex.: `1.2.9`) numa pasta temporária e rode `--update-test github saida.txt install` nela. Ela deve baixar a Release nova, conferir o SHA-256 e se trocar.
 6. **Atualize a cópia instalada do dono**, em `C:\Users\user\Documents\Chicote\Chicote.exe`: feche o processo `Chicote`, copie o exe novo e abra de novo. Ou deixe o próprio atualizador fazer isso.
+   - O exe que está rodando não pode ser sobrescrito, por isso é preciso fechar o processo antes de copiar.
 
 O atualizador fica em `Updater`, dentro de `Chicote.cs`. Antes de trocar o exe, ele confere três coisas:
 
@@ -61,9 +62,21 @@ Para testar sem publicar, rode `--update-test http://127.0.0.1:<porta>/latest.js
   Num clone novo, configure assim antes de commitar, para nunca usar o e-mail da empresa.
 - Commit, push e Release só quando o dono pedir.
 
+## Segunda cópia aberta (`Takeover` em `Chicote.cs`)
+
+O Chicote roda uma instância só (mutex `Local\ChicoteMouse_SingleInstance`). Quando outra cópia é aberta:
+
+- **A cópia aberta é mais nova** que a que está rodando: ela fecha a antiga e assume.
+  - Para identificar, procura um processo com "chicote" no nome e lê a versão do exe: `ProductName` = `AppInfo.Product`. As v1.0/v1.1 não têm versão e são reconhecidas pelo `OriginalFilename` = `Chicote.exe`.
+  - Primeiro sinaliza o evento `Local\ChicoteMouse_Exit_<pid>`, que as v1.3+ escutam para fechar direito.
+  - Se não houver evento (v1.2 ou mais velha) ou a antiga não fechar em 5 s, encerra o processo à força. Depois pega o mutex.
+- **A cópia aberta é igual ou mais velha**: só mostra o aviso de que já está rodando.
+
+Não renomeie o evento nem o mutex, e mantenha `AppInfo.Product`: as versões publicadas dependem deles para se reconhecerem.
+
 ## Cuidados
 
-- **Uma instância só** (mutex `Local\ChicoteMouse_SingleInstance`). Para testar algo que abre o app, como `--update-test ... install`, feche o Chicote que estiver rodando antes e abra de novo depois.
+- **Uma instância só.** Para testar algo que abre o app, como `--update-test ... install`, feche o Chicote que estiver rodando antes e abra de novo depois. Abrir um build mais novo por cima já fecha o antigo sozinho.
 - **`Start-Process -Wait` trava** quando o app se reabre, porque espera os processos filhos. Use `Start-Process -PassThru` e depois `Wait-Process -Id`.
 - **Não ligue "Iniciar com o Windows"** na máquina do dono sem ele pedir.
 - **Sons de terceiros** têm crédito na seção "Créditos" do README. Mantenha os créditos ao trocar ou adicionar sons.

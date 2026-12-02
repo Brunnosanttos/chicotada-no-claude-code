@@ -44,7 +44,14 @@ Quando sai versão nova, aparece um aviso perto do relógio e o item **"Atualiza
 
 Se algo der errado (sem internet, pasta sem permissão de escrita…), nada é trocado e ele oferece abrir a página para baixar manualmente.
 
-Quem está na v1.0 ou v1.1 precisa baixar a v1.2 uma vez, porque essas versões ainda não têm o atualizador.
+Quem está na v1.0 ou v1.1 precisa baixar a versão mais nova uma vez, porque essas versões ainda não têm o atualizador.
+
+### Abriu uma versão nova com a antiga ainda rodando?
+
+Não precisa fechar nada antes. A partir da v1.3, quando você abre um `Chicote.exe` mais novo (mesmo com outro nome, como `Chicote (1).exe`), ele encontra o Chicote antigo, fecha e assume o lugar, mantendo as configurações.
+
+- Se a versão aberta for igual ou mais nova, ele só avisa que o Chicote já está rodando.
+- As versões até a v1.2 não sabem fechar a pedido, então são encerradas à força. O ícone antigo pode ficar "fantasma" perto do relógio até você passar o mouse em cima.
 
 ## Lançar uma atualização
 
