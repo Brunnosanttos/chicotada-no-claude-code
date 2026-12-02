@@ -37,15 +37,26 @@ namespace ChicoteApp
             Native.EnableDpiAwareness();
 
             string cmd = args.Length > 0 ? args[0] : "";
-            if (cmd == "--render" && args.Length > 1) { DevTools.Render(args[1]); return; }
+            // ferramentas de teste: a arma vem por último ("havaiana"; sem nada = chicote)
+            string weapon = args.Length > 0 && args[args.Length - 1] == "havaiana" ? "havaiana" : "chicote";
+            if (cmd == "--render" && args.Length > 1)
+            {
+                if (weapon == "havaiana") DevTools.RenderHavaiana(args[1]); else DevTools.Render(args[1]);
+                return;
+            }
             if (cmd == "--export-icon" && args.Length > 1) { File.WriteAllBytes(args[1], IconFactory.BuildIco()); return; }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            if (cmd == "--selftest" && args.Length > 1) { DevTools.SelfTest(args[1]); return; }
-            if (cmd == "--typetest" && args.Length > 1) { DevTools.TypeTest(args[1]); return; }
-            if (cmd == "--probe" && args.Length > 3) { DevTools.Probe(int.Parse(args[1]), int.Parse(args[2]), args[3]); return; }
+            if (cmd == "--selftest" && args.Length > 1) { DevTools.SelfTest(args[1], weapon); return; }
+            if (cmd == "--typetest" && args.Length > 1)
+            {
+                ClaudePoke.Message = ClaudePoke.Messages[weapon == "havaiana" ? 1 : 0];
+                DevTools.TypeTest(args[1]);
+                return;
+            }
+            if (cmd == "--probe" && args.Length > 3) { DevTools.Probe(int.Parse(args[1]), int.Parse(args[2]), args[3], weapon); return; }
 
             bool isNew;
             using (Mutex mutex = new Mutex(true, "Local\\ChicoteMouse_SingleInstance", out isNew))
@@ -73,24 +84,34 @@ namespace ChicoteApp
 
         readonly NotifyIcon tray;
         readonly WhipPlayer player;
-        readonly ToolStripMenuItem miSound, miStartup;
+        readonly ToolStripMenuItem miSound, miStartup, miPoke;
         readonly List<ToolStripMenuItem> sizeItems = new List<ToolStripMenuItem>();
+        readonly List<ToolStripMenuItem> weaponItems = new List<ToolStripMenuItem>();
+        readonly IStrike[] weapons;
+        int weapon;
 
         public TrayApp(bool quiet)
         {
-            player = new WhipPlayer();
+            weapons = new IStrike[] { WhipAnimation.Build(), HavaianaAnimation.Build() };
+            weapon = ReadSetting("Arma", 0) == 1 ? 1 : 0;
+            player = new WhipPlayer(weapons[weapon]);
             player.SoundEnabled = ReadSetting("Som", 1) != 0;
             player.SizeFactor = ReadSetting("Tamanho", 100) / 100f;
 
             ContextMenuStrip menu = new ContextMenuStrip();
 
-            ToolStripMenuItem miTest = new ToolStripMenuItem("Estalar agora (teste)");
+            ToolStripMenuItem miTest = new ToolStripMenuItem("Testar agora");
             miTest.Font = new Font(miTest.Font, FontStyle.Bold);
             miTest.Click += delegate { player.TriggerAtScreenCenter(); };
             menu.Items.Add(miTest);
             menu.Items.Add(new ToolStripSeparator());
 
-            miSound = new ToolStripMenuItem("Som do estalo");
+            ToolStripMenuItem miWeapon = new ToolStripMenuItem("Arma");
+            AddWeapon(miWeapon, "Chicote", 0);
+            AddWeapon(miWeapon, "Havaiana de pau", 1);
+            menu.Items.Add(miWeapon);
+
+            miSound = new ToolStripMenuItem("Som");
             miSound.Checked = player.SoundEnabled;
             miSound.Click += delegate
             {
@@ -101,7 +122,8 @@ namespace ChicoteApp
             menu.Items.Add(miSound);
 
             ClaudePoke.Enabled = ReadSetting("Provocar", 1) != 0;
-            ToolStripMenuItem miPoke = new ToolStripMenuItem("Acertou o Claude Code: \"TRABALHA MAIS RÁPIDO!!\"");
+            ClaudePoke.Message = ClaudePoke.Messages[weapon];
+            miPoke = new ToolStripMenuItem(PokeLabel());
             miPoke.Checked = ClaudePoke.Enabled;
             miPoke.Click += delegate
             {
@@ -135,7 +157,7 @@ namespace ChicoteApp
             if (IsStartupEnabled()) SetStartup(true);
 
             tray = new NotifyIcon();
-            tray.Icon = IconFactory.TrayIcon();
+            tray.Icon = IconFactory.TrayIcon(weapon == 1);
             tray.Text = "Chicote - aperte os 2 botões do mouse";
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { player.TriggerAtScreenCenter(); };
@@ -150,10 +172,36 @@ namespace ChicoteApp
 
             if (!quiet)
             {
-                tray.ShowBalloonTip(4000, "Chicote pronto!",
-                    "Aperte os dois botões do mouse ao mesmo tempo para estalar.\n" +
-                    "Para sair, clique com o botão direito neste ícone.", ToolTipIcon.Info);
+                tray.ShowBalloonTip(4000, weapon == 1 ? "Havaiana de pau pronta!" : "Chicote pronto!",
+                    "Aperte os dois botões do mouse ao mesmo tempo.\n" +
+                    "Para trocar a arma ou sair, clique com o botão direito neste ícone.", ToolTipIcon.Info);
             }
+        }
+
+        static string PokeLabel()
+        {
+            return "Acertou o Claude Code: \"" + ClaudePoke.Message + "\"";
+        }
+
+        void AddWeapon(ToolStripMenuItem parent, string label, int index)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(label);
+            item.Checked = index == weapon;
+            item.Click += delegate
+            {
+                weapon = index;
+                player.SetStrike(weapons[index]);
+                ClaudePoke.Message = ClaudePoke.Messages[index];
+                miPoke.Text = PokeLabel();
+                WriteSetting("Arma", index);
+                foreach (ToolStripMenuItem other in weaponItems) other.Checked = other == item;
+                Icon old = tray.Icon;
+                tray.Icon = IconFactory.TrayIcon(index == 1);
+                if (old != null) { Native.DestroyIcon(old.Handle); old.Dispose(); }
+                player.TriggerAtScreenCenter();
+            };
+            weaponItems.Add(item);
+            parent.DropDownItems.Add(item);
         }
 
         void AddSize(ToolStripMenuItem parent, string label, int percent)
@@ -296,9 +344,26 @@ namespace ChicoteApp
     }
 
     // -----------------------------------------------------------------
+    //  Uma "arma": animação pré-calculada + som. Coordenadas relativas ao
+    //  cursor (0,0), em pixels a 100% de escala.
+    // -----------------------------------------------------------------
+    interface IStrike
+    {
+        int FrameCount { get; }
+        int HitFrame { get; }         // quadro do estalo / da pancada
+        float HitTime { get; }
+        PointF HitPoint { get; }
+        RectangleF Bounds { get; }
+        float Opacity(int f);
+        void Draw(Graphics g, int f, float originX, float originY, float scale, bool mirror);
+        PointF[] HitSamples();        // pontos que contam como "acertou" (para o Claude Code)
+        byte[] BuildSound();
+    }
+
+    // -----------------------------------------------------------------
     //  Movimento do chicote (calculado uma vez, depois só tocado)
     // -----------------------------------------------------------------
-    sealed class WhipAnimation
+    sealed class WhipAnimation : IStrike
     {
         public const float FramesPerSecond = 240f;
         public const int LashSegments = 24;
@@ -309,10 +374,34 @@ namespace ChicoteApp
         public float MaxTipSpeed;
         public int CrackFrame;
         public PointF CrackPoint;
-        public RectangleF Bounds; // relativo à mão (0,0), em pixels a 100%
+        public RectangleF Bounds { get; private set; } // relativo à mão (0,0), em pixels a 100%
 
         public float CrackTime { get { return CrackFrame / FramesPerSecond; } }
         public float Duration { get { return Frames.Count / FramesPerSecond; } }
+
+        public int FrameCount { get { return Frames.Count; } }
+        public int HitFrame { get { return CrackFrame; } }
+        public float HitTime { get { return CrackTime; } }
+        public PointF HitPoint { get { return CrackPoint; } }
+        public void Draw(Graphics g, int f, float originX, float originY, float scale, bool mirror)
+        {
+            Renderer.DrawFrame(g, this, f, originX, originY, scale, mirror);
+        }
+        public byte[] BuildSound() { return CrackSound.Build(this); }
+
+        // por onde a ponta passa logo antes/depois do estalo
+        public PointF[] HitSamples()
+        {
+            List<PointF> pts = new List<PointF>();
+            for (int f = CrackFrame - 8; f <= CrackFrame + 3; f++)
+            {
+                if (f < 0 || f >= Frames.Count) continue;
+                PointF[] fr = Frames[f];
+                pts.Add(fr[fr.Length - 1]);
+            }
+            pts.Add(CrackPoint);
+            return pts.ToArray();
+        }
 
         // ---- parâmetros (unidades = pixels a 100% de escala; y para baixo) ----
         // ângulos em graus: 0 = para frente (direita), -90 = para cima, -180 = para trás
@@ -649,7 +738,7 @@ namespace ChicoteApp
             using (Pen p = new Pen(Color.FromArgb(255, 30, 16, 6), 1.2f)) g.DrawEllipse(p, tip.X - k, tip.Y - k, 2 * k, 2 * k);
         }
 
-        static float EaseOutBack(float x)
+        public static float EaseOutBack(float x)
         {
             const float c1 = 1.70158f, c3 = c1 + 1f;
             float t = x - 1f;
@@ -730,7 +819,7 @@ namespace ChicoteApp
             }
         }
 
-        static void DrawText(Graphics g, string text, float x, float y, float px, float rotation, float alpha, float s)
+        public static void DrawText(Graphics g, string text, float x, float y, float px, float rotation, float alpha, float s)
         {
             if (textFamily == null)
             {
@@ -777,31 +866,15 @@ namespace ChicoteApp
         {
             try
             {
-                byte[] raw = null;
-                string file = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), FileName);
-                if (File.Exists(file))
-                {
-                    raw = File.ReadAllBytes(file);
-                    Source = file;
-                }
-                else
-                {
-                    using (Stream s = typeof(CrackSound).Assembly.GetManifestResourceStream(FileName))
-                    {
-                        if (s != null)
-                        {
-                            MemoryStream ms = new MemoryStream();
-                            s.CopyTo(ms);
-                            raw = ms.ToArray();
-                            Source = "embutido no .exe";
-                        }
-                    }
-                }
+                string src;
+                byte[] raw = LoadRaw(FileName, out src);
                 if (raw != null)
                 {
                     int rate;
                     double[] clip = ReadWav(raw, out rate);
-                    return Align(clip, rate, a.CrackTime);
+                    byte[] wav = Align(clip, rate, a.CrackTime);
+                    Source = src;
+                    return wav;
                 }
             }
             catch (Exception ex) { Debug.WriteLine(ex); }
@@ -809,13 +882,41 @@ namespace ChicoteApp
             return SoundSynth.BuildWav(a);
         }
 
+        // procura o arquivo ao lado do .exe; se não houver, usa o embutido no .exe
+        public static byte[] LoadRaw(string fileName, out string source)
+        {
+            source = null;
+            string file = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), fileName);
+            if (File.Exists(file))
+            {
+                source = file;
+                return File.ReadAllBytes(file);
+            }
+            using (Stream s = typeof(CrackSound).Assembly.GetManifestResourceStream(fileName))
+            {
+                if (s == null) return null;
+                MemoryStream ms = new MemoryStream();
+                s.CopyTo(ms);
+                source = "embutido no .exe";
+                return ms.ToArray();
+            }
+        }
+
         // lê WAV PCM 16 bits (mono ou estéreo) e devolve mono
-        static double[] ReadWav(byte[] b, out int rate)
+        public static double[] ReadWav(byte[] b, out int rate)
+        {
+            int cue;
+            return ReadWav(b, out rate, out cue);
+        }
+
+        // cue = primeira marcação ("cue point") do arquivo, em amostras; -1 se não houver
+        public static double[] ReadWav(byte[] b, out int rate, out int cue)
         {
             if (b.Length < 12 || Encoding.ASCII.GetString(b, 0, 4) != "RIFF" || Encoding.ASCII.GetString(b, 8, 4) != "WAVE")
                 throw new InvalidDataException("não é um arquivo WAV");
-            int pos = 12, channels = 1, bits = 16;
+            int pos = 12, channels = 1, bits = 16, dataPos = -1, dataSize = 0;
             rate = 44100;
+            cue = -1;
             while (pos + 8 <= b.Length)
             {
                 string id = Encoding.ASCII.GetString(b, pos, 4);
@@ -828,33 +929,49 @@ namespace ChicoteApp
                 }
                 else if (id == "data")
                 {
-                    if (bits != 16 || channels < 1) throw new InvalidDataException("o WAV precisa ser PCM 16 bits");
-                    size = Math.Min(size, b.Length - pos - 8);
-                    int frames = size / (2 * channels);
-                    double[] o = new double[frames];
-                    for (int i = 0; i < frames; i++)
-                    {
-                        double sum = 0;
-                        for (int c = 0; c < channels; c++) sum += BitConverter.ToInt16(b, pos + 8 + (i * channels + c) * 2);
-                        o[i] = sum / channels / 32768.0;
-                    }
-                    return o;
+                    dataPos = pos + 8;
+                    dataSize = Math.Min(size, b.Length - pos - 8);
+                }
+                else if (id == "cue " && size >= 28 && pos + 8 + 28 <= b.Length && BitConverter.ToInt32(b, pos + 8) > 0)
+                {
+                    cue = BitConverter.ToInt32(b, pos + 8 + 4 + 20);
                 }
                 pos += 8 + size + (size & 1);
             }
-            throw new InvalidDataException("WAV sem dados");
+            if (dataPos < 0) throw new InvalidDataException("WAV sem dados");
+            if (bits != 16 || channels < 1) throw new InvalidDataException("o WAV precisa ser PCM 16 bits");
+            int frames = dataSize / (2 * channels);
+            double[] o = new double[frames];
+            for (int i = 0; i < frames; i++)
+            {
+                double sum = 0;
+                for (int c = 0; c < channels; c++) sum += BitConverter.ToInt16(b, dataPos + (i * channels + c) * 2);
+                o[i] = sum / channels / 32768.0;
+            }
+            if (cue >= frames) cue = -1;
+            return o;
         }
 
-        // põe silêncio antes para o ataque da estalada cair no instante do estalo
-        static byte[] Align(double[] clip, int rate, double crackTime)
+        // primeira amostra com pelo menos metade do volume máximo
+        public static int FindOnset(double[] clip)
         {
             double peak = 0;
             foreach (double v in clip) peak = Math.Max(peak, Math.Abs(v));
             if (peak <= 0) throw new InvalidDataException("áudio vazio");
-            int onset = 0;
             for (int i = 0; i < clip.Length; i++)
-                if (Math.Abs(clip[i]) >= peak * 0.5) { onset = i; break; }
+                if (Math.Abs(clip[i]) >= peak * 0.5) return i;
+            return 0;
+        }
 
+        // põe silêncio antes para o ataque da estalada cair no instante do estalo
+        public static byte[] Align(double[] clip, int rate, double crackTime)
+        {
+            return PlaceAt(clip, rate, FindOnset(clip), crackTime);
+        }
+
+        // faz a amostra "onset" do clipe tocar exatamente no instante "crackTime"
+        public static byte[] PlaceAt(double[] clip, int rate, int onset, double crackTime)
+        {
             int lead = (int)Math.Round(crackTime * rate) - onset;
             int skip = lead < 0 ? -lead : 0;
             if (lead < 0) lead = 0;
@@ -886,6 +1003,68 @@ namespace ChicoteApp
     // -----------------------------------------------------------------
     static class SoundSynth
     {
+        // chinelada sintetizada (reserva, caso não haja muleque.wav)
+        public static byte[] BuildSlap(double hitTime, double duration)
+        {
+            const int rate = 44100;
+            int len = (int)((duration + 0.1) * rate);
+            double[] buf = new double[len];
+            Random rnd = new Random(3);
+
+            // "vuuush" do chinelo descendo
+            double lp1 = 0, lp2 = 0;
+            for (int i = 0; i < len; i++)
+            {
+                double t = i / (double)rate;
+                double u = (t - (hitTime - 0.13)) / 0.13;
+                if (u < 0 || u > 1) continue;
+                double fc = 300 + 2500 * u * u;
+                double alpha = 1 - Math.Exp(-2 * Math.PI * fc / rate);
+                double noise = rnd.NextDouble() * 2 - 1;
+                lp1 += (noise - lp1) * alpha;
+                lp2 += (lp1 - lp2) * 0.02;
+                buf[i] += (lp1 - lp2) * 0.5 * u * u;
+            }
+
+            // PLAFT: tapa na pele + "toc" da madeira
+            int hi = (int)(hitTime * rate);
+            double lpA = 0, hpA = 0;
+            for (int i = hi; i < len; i++)
+            {
+                double dt = (i - hi) / (double)rate;
+                double noise = rnd.NextDouble() * 2 - 1;
+                double v = noise * 1.4 * (dt < 0.003 ? 1.0 : Math.Exp(-(dt - 0.003) / 0.014));
+                lpA += (noise - lpA) * 0.25;
+                hpA += (lpA - hpA) * 0.04;
+                v += (lpA - hpA) * 2.0 * Math.Exp(-dt / 0.04);
+                v += Math.Sin(2 * Math.PI * 430 * dt) * 0.7 * Math.Exp(-dt / 0.03);
+                v += Math.Sin(2 * Math.PI * 160 * dt) * 0.6 * Math.Exp(-dt / 0.05) * (1 - Math.Exp(-dt / 0.001));
+                buf[i] += v;
+            }
+
+            double peak = 1e-9;
+            foreach (double v in buf) peak = Math.Max(peak, Math.Abs(v));
+            for (int i = 0; i < len; i++) buf[i] = Math.Tanh(3.0 * buf[i] / peak) / Math.Tanh(3.0) * 0.98;
+            return ToWav(buf, rate);
+        }
+
+        public static byte[] ToWav(double[] buf, int rate)
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter bw = new BinaryWriter(ms))
+            {
+                int len = buf.Length;
+                bw.Write(Encoding.ASCII.GetBytes("RIFF")); bw.Write(36 + len * 2); bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+                bw.Write(Encoding.ASCII.GetBytes("fmt ")); bw.Write(16); bw.Write((short)1); bw.Write((short)1);
+                bw.Write(rate); bw.Write(rate * 2); bw.Write((short)2); bw.Write((short)16);
+                bw.Write(Encoding.ASCII.GetBytes("data")); bw.Write(len * 2);
+                for (int i = 0; i < len; i++)
+                    bw.Write((short)Math.Round(Math.Max(-1, Math.Min(1, buf[i])) * 32767));
+                bw.Flush();
+                return ms.ToArray();
+            }
+        }
+
         public static byte[] BuildWav(WhipAnimation a)
         {
             const int rate = 44100;
@@ -997,6 +1176,620 @@ namespace ChicoteApp
     }
 
     // -----------------------------------------------------------------
+    //  Havaiana de pau: o chinelo de madeira sobe na mão, treme de raiva
+    //  enquanto o pai grita "AAAAAAH..." e desce no "...MULEQUE!" bem no
+    //  ponto do cursor. Coordenadas relativas ao cursor (0,0).
+    // -----------------------------------------------------------------
+    sealed class HavaianaAnimation : IStrike
+    {
+        public const string SoundFile = "muleque.wav";
+        public const string HitText = "PLAFT!";
+        public static string SoundSource = "sintetizado";
+
+        const float Fps = WhipAnimation.FramesPerSecond;
+        const double QuickHit = 0.29;   // sem marcação no som: pancada logo de cara
+        const double SoundLead = 0.03;  // o grito começa 30 ms depois do clique
+        const double MaxHit = 3.0;
+        const double AfterHit = 0.75;
+        const float HitAngle = 16f;     // ângulo do chinelo na pancada (0 = para a direita)
+        public const float AngerX = -168f, AngerY = -66f;
+
+        float[] px, py, ang, sl, sw, speed, anger;
+        float maxSpeed;
+        int hitFrame;
+        byte[] wav;
+        double tRaise, tCock, tSwing, tHit;
+
+        public int FrameCount { get { return px.Length; } }
+        public int HitFrame { get { return hitFrame; } }
+        public float HitTime { get { return hitFrame / Fps; } }
+        public PointF HitPoint { get { return PointF.Empty; } }
+        public RectangleF Bounds { get; private set; }
+        public byte[] BuildSound() { return wav; }
+
+        public float Opacity(int f)
+        {
+            float t = f / Fps;
+            float fadeIn = Math.Min(1f, t / 0.04f);
+            float remaining = (FrameCount - 1 - f) / Fps;
+            float fadeOut = Math.Min(1f, remaining / 0.25f);
+            return Math.Max(0f, Math.Min(fadeIn, fadeOut));
+        }
+
+        static double Lerp(double a, double b, double u) { return a + (b - a) * u; }
+        static double Smooth(double u)
+        {
+            if (u <= 0) return 0;
+            if (u >= 1) return 1;
+            return u * u * (3 - 2 * u);
+        }
+        static float Clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+
+        public static HavaianaAnimation Build()
+        {
+            HavaianaAnimation h = new HavaianaAnimation();
+            double hit = h.LoadSound();
+            h.tHit = hit;
+            h.tSwing = hit - 0.13;
+            h.tCock = Math.Max(0.07, h.tSwing - 0.09);
+            h.tRaise = Math.Min(0.12, h.tCock);
+            h.hitFrame = (int)Math.Ceiling(hit * Fps);
+
+            int n = (int)Math.Ceiling((hit + AfterHit) * Fps);
+            h.px = new float[n]; h.py = new float[n]; h.ang = new float[n];
+            h.sl = new float[n]; h.sw = new float[n]; h.speed = new float[n]; h.anger = new float[n];
+            bool longHold = h.tCock - h.tRaise > 0.3;
+            for (int f = 0; f < n; f++)
+            {
+                double t = f / (double)Fps, x, y, a, l, w;
+                h.Pose(t, out x, out y, out a, out l, out w);
+                h.px[f] = (float)x; h.py[f] = (float)y; h.ang[f] = (float)a;
+                h.sl[f] = (float)l; h.sw[f] = (float)w;
+                h.anger[f] = longHold ? (float)(Smooth((t - h.tRaise) / 0.1) * (1 - Smooth((t - h.tCock) / 0.06))) : 0f;
+            }
+
+            // velocidade da ponta do chinelo (para o borrão de movimento)
+            for (int f = 1; f < n; f++)
+            {
+                PointF a = h.ToAnim(f - 1, HavaianaArt.ToeX, 0), b = h.ToAnim(f, HavaianaArt.ToeX, 0);
+                float dx = b.X - a.X, dy = b.Y - a.Y;
+                h.speed[f] = (float)Math.Sqrt(dx * dx + dy * dy) * Fps;
+                if (f <= h.hitFrame) h.maxSpeed = Math.Max(h.maxSpeed, h.speed[f]);
+            }
+
+            float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+            PointF[] probe = HavaianaArt.BoundsProbe();
+            for (int f = 0; f < n; f++)
+                foreach (PointF p in probe)
+                {
+                    PointF q = h.ToAnim(f, p.X, p.Y);
+                    minX = Math.Min(minX, q.X); maxX = Math.Max(maxX, q.X);
+                    minY = Math.Min(minY, q.Y); maxY = Math.Max(maxY, q.Y + 7);
+                }
+            // estrela da pancada, texto, estrelinhas e o símbolo de raiva
+            minX = Math.Min(minX, -125); maxX = Math.Max(maxX, 140);
+            minY = Math.Min(minY, -150); maxY = Math.Max(maxY, 115);
+            if (longHold)
+            {
+                minX = Math.Min(minX, AngerX - 26); minY = Math.Min(minY, AngerY - 26);
+            }
+            h.Bounds = RectangleF.FromLTRB(minX - 12, minY - 12, maxX + 12, maxY + 12);
+            return h;
+        }
+
+        // carrega muleque.wav: se tiver marcação (cue), a pancada cai nela
+        double LoadSound()
+        {
+            try
+            {
+                string src;
+                byte[] raw = CrackSound.LoadRaw(SoundFile, out src);
+                if (raw != null)
+                {
+                    int rate, cue;
+                    double[] clip = CrackSound.ReadWav(raw, out rate, out cue);
+                    int onset = CrackSound.FindOnset(clip);
+                    double hit = QuickHit;
+                    if (cue > onset)
+                    {
+                        hit = Math.Min(MaxHit, Math.Max(QuickHit, SoundLead + (cue - onset) / (double)rate));
+                        wav = CrackSound.PlaceAt(clip, rate, cue, hit);
+                    }
+                    else wav = CrackSound.PlaceAt(clip, rate, onset, SoundLead);
+                    SoundSource = src;
+                    return hit;
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+            SoundSource = "sintetizado";
+            wav = SoundSynth.BuildSlap(QuickHit, QuickHit + AfterHit);
+            return QuickHit;
+        }
+
+        // segurando lá em cima, tremendo de raiva
+        void HoldPose(double t, out double x, out double y, out double a)
+        {
+            double tau = t - tRaise;
+            double env = Smooth(tau / 0.12);
+            a = -95 + env * (7 * Math.Sin(2 * Math.PI * 2.3 * tau) + 3.5 * Math.Sin(2 * Math.PI * 13 * tau + 1.3));
+            x = -118 + env * 2.2 * Math.Sin(2 * Math.PI * 11 * tau);
+            y = -40 + env * 1.8 * Math.Sin(2 * Math.PI * 9.5 * tau + 0.7);
+        }
+
+        // x,y = mão (segura o calcanhar); a = ângulo (0 = direita, -90 = para cima);
+        // l,w = escala do chinelo no comprimento e na largura
+        void Pose(double t, out double x, out double y, out double a, out double l, out double w)
+        {
+            l = 1; w = 0.92;
+            double reach = HavaianaArt.HitX - HavaianaArt.GripX;
+            double hr = HitAngle * Math.PI / 180;
+            if (t < tRaise)
+            {   // levanta
+                double u = Smooth(t / tRaise);
+                a = Lerp(-55, -95, u); x = Lerp(-104, -118, u); y = Lerp(-24, -40, u);
+            }
+            else if (t < tCock) HoldPose(t, out x, out y, out a);
+            else if (t < tSwing)
+            {   // arma para trás
+                double hx, hy, ha;
+                HoldPose(tCock, out hx, out hy, out ha);
+                double u = Smooth((t - tCock) / (tSwing - tCock));
+                a = Lerp(ha, -170, u); x = Lerp(hx, -131, u); y = Lerp(hy, -61, u);
+            }
+            else if (t < tHit)
+            {   // desce com tudo, acelerando
+                double u = (t - tSwing) / (tHit - tSwing);
+                double e = Math.Pow(u, 2.6), m = Math.Pow(u, 1.6);
+                a = Lerp(-170, HitAngle, e);
+                x = Lerp(-131, -reach * Math.Cos(hr), m); y = Lerp(-61, -reach * Math.Sin(hr), m);
+                w = Lerp(0.92, 1.0, e);
+            }
+            else
+            {
+                double age = t - tHit;
+                const double contact = 0.07, back = 0.26;
+                // achata na pancada
+                double k = age < contact ? Math.Exp(-age / 0.025) * (1 - Smooth(age / contact)) : 0;
+                l = 1 - 0.07 * k; w = 1 + 0.2 * k;
+                double cx = -reach * l * Math.Cos(hr), cy = -reach * l * Math.Sin(hr);
+                if (age < contact) { a = HitAngle; x = cx; y = cy; }
+                else
+                {   // quica para cima, balança e vai embora
+                    double v = age - contact;
+                    double u = Smooth(v / back);
+                    double wob = 9 * Math.Exp(-v / 0.12) * Math.Sin(2 * Math.PI * 4.5 * v);
+                    double lift = Smooth((v - back) / 0.45);
+                    a = Lerp(HitAngle, -30, u) + wob;
+                    x = cx - 6 * u - 10 * lift; y = cy - 16 * u - 22 * lift;
+                }
+            }
+        }
+
+        // ponto do chinelo (coordenadas do desenho) -> coordenadas da animação
+        PointF ToAnim(int f, float lx, float ly)
+        {
+            double a = ang[f] * Math.PI / 180;
+            double x = (lx - HavaianaArt.GripX) * sl[f], y = ly * sw[f];
+            double ca = Math.Cos(a), sa = Math.Sin(a);
+            return new PointF((float)(px[f] + x * ca - y * sa), (float)(py[f] + x * sa + y * ca));
+        }
+
+        Matrix LocalMatrix(int f)
+        {
+            Matrix m = new Matrix();
+            m.Translate(px[f], py[f]);
+            m.Rotate(ang[f]);
+            m.Scale(sl[f], sw[f]);
+            m.Translate(-HavaianaArt.GripX, 0);
+            return m;
+        }
+
+        public PointF[] HitSamples()
+        {
+            List<PointF> pts = new List<PointF>();
+            for (float lx = 56; lx <= HavaianaArt.ToeX; lx += 13) pts.Add(ToAnim(hitFrame, lx, 0));
+            pts.Add(ToAnim(hitFrame, HavaianaArt.HitX, -20));
+            pts.Add(ToAnim(hitFrame, HavaianaArt.HitX, 20));
+            pts.Add(PointF.Empty);
+            return pts.ToArray();
+        }
+
+        public void Draw(Graphics g, int f, float originX, float originY, float scale, bool mirror)
+        {
+            if (f < 0) f = 0;
+            if (f >= FrameCount) f = FrameCount - 1;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            float age = (f - hitFrame) / Fps;
+
+            if (age >= 0) HavaianaArt.DrawImpactBack(g, age, originX, originY, scale);
+
+            GraphicsState st = g.Save();
+            g.TranslateTransform(originX, originY);
+            g.ScaleTransform(mirror ? -scale : scale, scale);
+            DrawTrails(g, f);
+            using (Matrix m = LocalMatrix(f)) HavaianaArt.Draw(g, m, false, 6f);
+            if (anger[f] > 0.01f)
+            {
+                float pulse = 1f + 0.18f * (float)Math.Sin(2 * Math.PI * 4 * f / Fps);
+                HavaianaArt.DrawAnger(g, AngerX, AngerY, 13f * pulse, anger[f]);
+            }
+            g.Restore(st);
+
+            if (age >= 0) HavaianaArt.DrawImpactFront(g, age, originX, originY, scale, mirror);
+        }
+
+        static Pen RoundPen(Color c, float width)
+        {
+            Pen p = new Pen(c, width);
+            p.StartCap = LineCap.Round;
+            p.EndCap = LineCap.Round;
+            return p;
+        }
+
+        // borrão de movimento: cópias apagadas do chinelo e linhas de velocidade
+        void DrawTrails(Graphics g, int f)
+        {
+            if (maxSpeed <= 0) return;
+            int last = Math.Min(f, hitFrame);
+            float fadeAfter = f > hitFrame ? (float)Math.Exp(-(f - hitFrame) / (0.05 * Fps)) : 1f;
+            if (fadeAfter < 0.02f) return;
+
+            for (int j = 3; j >= 1; j--)
+            {
+                int k = last - 2 * j;
+                if (k < 0) continue;
+                float s = Clamp01((speed[k] / maxSpeed - 0.25f) / 0.5f) * fadeAfter;
+                if (s < 0.02f) continue;
+                using (Matrix m = LocalMatrix(k)) HavaianaArt.DrawGhost(g, m, (int)(95 * s * (1f - j / 4f)));
+            }
+
+            float[] along = { HavaianaArt.ToeX - 3, HavaianaArt.ToeX - 36, HavaianaArt.ToeX - 70 };
+            const int span = 14;
+            for (int pass = 0; pass < 2; pass++)
+                for (int li = 0; li < along.Length; li++)
+                    for (int k = Math.Max(1, last - span + 1); k <= last; k++)
+                    {
+                        float s = Clamp01((speed[k] / maxSpeed - 0.2f) / 0.5f) * fadeAfter;
+                        if (s < 0.02f) continue;
+                        float wgt = (1f - (last - k) / (float)span) * (li == 0 ? 1f : 0.7f);
+                        PointF a = ToAnim(k - 1, along[li], 0), b = ToAnim(k, along[li], 0);
+                        Color c = pass == 0 ? Color.FromArgb((int)(150 * s * wgt), 110, 70, 35)
+                                            : Color.FromArgb((int)(230 * s * wgt), 255, 246, 225);
+                        using (Pen p = RoundPen(c, pass == 0 ? 1.6f + 3.6f * wgt : 0.6f + 1.7f * wgt)) g.DrawLine(p, a, b);
+                    }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    //  Desenho da havaiana de pau (vista de cima) e dos efeitos da pancada.
+    //  Coordenadas do chinelo: x do calcanhar (0) até a ponta (150),
+    //  y atravessado (negativo = lado do dedão).
+    // -----------------------------------------------------------------
+    static class HavaianaArt
+    {
+        public const float GripX = 21f, HitX = 108f, ToeX = 148f;
+
+        static readonly PointF[] Outline = {
+            new PointF(0, 0), new PointF(4, -14), new PointF(16, -21), new PointF(38, -20.5f),
+            new PointF(60, -17.5f), new PointF(84, -22.5f), new PointF(110, -28), new PointF(133, -26.5f),
+            new PointF(146, -17), new PointF(150, -5), new PointF(147.5f, 8), new PointF(139, 19.5f),
+            new PointF(123, 27), new PointF(97, 26), new PointF(68, 21.5f), new PointF(40, 20.5f),
+            new PointF(17, 20), new PointF(4, 13.5f) };
+        static readonly PointF Post = new PointF(121, -7);
+        static readonly PointF StrapIn = new PointF(76, -20.5f), StrapOut = new PointF(80, 22.5f);
+        static readonly float[] Jitter = MakeJitter(64);
+        static GraphicsPath solePath;
+
+        static float[] MakeJitter(int count)
+        {
+            Random r = new Random(5);
+            float[] j = new float[count];
+            for (int i = 0; i < count; i++) j[i] = (float)r.NextDouble();
+            return j;
+        }
+
+        static GraphicsPath Sole()
+        {
+            if (solePath == null)
+            {
+                GraphicsPath p = new GraphicsPath();
+                p.AddClosedCurve(Outline, 0.55f);
+                solePath = p;
+            }
+            return solePath;
+        }
+
+        // pontos que cobrem o chinelo e a mão (para calcular o tamanho da janela)
+        public static PointF[] BoundsProbe()
+        {
+            List<PointF> pts = new List<PointF>();
+            foreach (PointF p in Outline) pts.Add(new PointF(p.X + Math.Sign(p.X - 75) * 3, p.Y + Math.Sign(p.Y) * 3));
+            pts.Add(new PointF(0, -31)); pts.Add(new PointF(44, -31));
+            pts.Add(new PointF(0, 30)); pts.Add(new PointF(44, 30));
+            return pts.ToArray();
+        }
+
+        static Pen RoundPen(Color c, float width)
+        {
+            Pen p = new Pen(c, width);
+            p.StartCap = LineCap.Round;
+            p.EndCap = LineCap.Round;
+            p.LineJoin = LineJoin.Round;
+            return p;
+        }
+
+        // icon = versão simplificada para o ícone (sem veios e sem mão, traços mais grossos)
+        public static void Draw(Graphics g, Matrix local, bool icon, float thickness)
+        {
+            GraphicsPath sole = Sole();
+            float boost = icon ? 1.7f : 1f;
+
+            // espessura da madeira: a mesma sola deslocada "para baixo" na tela
+            GraphicsState st = g.Save();
+            g.TranslateTransform(0, thickness);
+            g.MultiplyTransform(local);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 116, 68, 30))) g.FillPath(b, sole);
+            using (Pen p = RoundPen(Color.FromArgb(255, 46, 24, 8), 2f * boost)) g.DrawPath(p, sole);
+            g.Restore(st);
+
+            st = g.Save();
+            g.MultiplyTransform(local);
+            using (LinearGradientBrush br = new LinearGradientBrush(new PointF(0, -30), new PointF(0, 30),
+                Color.FromArgb(255, 232, 184, 122), Color.FromArgb(255, 198, 138, 76)))
+                g.FillPath(br, sole);
+
+            if (!icon)
+            {
+                GraphicsState cs = g.Save();
+                g.SetClip(sole, CombineMode.Intersect);
+                // marca de uso (onde o pé pisa)
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(30, 100, 52, 18)))
+                {
+                    g.FillEllipse(b, 10, -15, 36, 30);
+                    g.FillEllipse(b, 94, -23, 40, 44);
+                }
+                // veios da madeira
+                using (Pen p = new Pen(Color.FromArgb(95, 140, 82, 34), 1.1f))
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        float y0 = -26 + i * 7.3f;
+                        PointF[] line = new PointF[16];
+                        for (int j = 0; j < line.Length; j++)
+                        {
+                            float x = -4 + j * 10.5f;
+                            line[j] = new PointF(x, y0 + 1.7f * (float)Math.Sin(x * 0.06 + i * 1.7) + 0.8f * (float)Math.Sin(x * 0.17 + i));
+                        }
+                        g.DrawCurve(p, line);
+                    }
+                }
+                // nó da madeira
+                using (Pen p = new Pen(Color.FromArgb(120, 128, 72, 28), 1.2f))
+                {
+                    g.DrawEllipse(p, 46, 4, 15, 6.5f);
+                    g.DrawEllipse(p, 49.5f, 5.6f, 8, 3.2f);
+                }
+                g.Restore(cs);
+            }
+            using (Pen p = RoundPen(Color.FromArgb(255, 62, 33, 12), 2f * boost)) g.DrawPath(p, sole);
+
+            DrawStrap(g, icon, boost);
+            if (!icon) DrawHand(g);
+            g.Restore(st);
+        }
+
+        // tiras em "V" e o pino entre os dedos
+        static void DrawStrap(Graphics g, bool icon, float boost)
+        {
+            using (GraphicsPath strap = new GraphicsPath())
+            {
+                strap.AddBezier(StrapIn, new PointF(93, -22), new PointF(110, -15), Post);
+                strap.StartFigure();
+                strap.AddBezier(StrapOut, new PointF(95, 22), new PointF(111, 11), Post);
+
+                if (!icon)
+                {
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(2.5f, 3f);
+                    using (Pen p = RoundPen(Color.FromArgb(80, 50, 24, 6), 8.5f)) g.DrawPath(p, strap);
+                    g.Restore(st);
+                }
+                using (Pen p = RoundPen(Color.FromArgb(255, 12, 34, 86), 9.2f * boost)) g.DrawPath(p, strap);
+                using (Pen p = RoundPen(Color.FromArgb(255, 34, 102, 214), 6.6f * boost)) g.DrawPath(p, strap);
+                if (!icon)
+                {
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(-0.8f, -1.2f);
+                    using (Pen p = RoundPen(Color.FromArgb(190, 150, 196, 255), 1.8f)) g.DrawPath(p, strap);
+                    g.Restore(st);
+                }
+            }
+            float r = 5.2f * (icon ? 1.3f : 1f);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 26, 78, 176))) g.FillEllipse(b, Post.X - r, Post.Y - r, 2 * r, 2 * r);
+            using (Pen p = new Pen(Color.FromArgb(255, 12, 34, 86), 1.6f * boost)) g.DrawEllipse(p, Post.X - r, Post.Y - r, 2 * r, 2 * r);
+            if (!icon)
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(200, 170, 210, 255))) g.FillEllipse(b, Post.X - 2.6f, Post.Y - 3.2f, 2.6f, 2.2f);
+        }
+
+        // mão fechada no calcanhar (quatro dedos por cima da sola)
+        static void DrawHand(Graphics g)
+        {
+            Color edge = Color.FromArgb(255, 112, 62, 34), skin = Color.FromArgb(255, 240, 190, 148);
+            Color shade = Color.FromArgb(255, 222, 160, 118);
+            float[] tops = { -24.5f, -27f, -26.5f, -24f };
+            float[] bottoms = { 21.5f, 24.5f, 24.5f, 22f };
+            for (int i = 0; i < 4; i++)
+            {
+                float x = 5.5f + i * 10f;
+                using (Pen p = RoundPen(edge, 11.6f)) g.DrawLine(p, x, tops[i], x, bottoms[i]);
+            }
+            for (int i = 0; i < 4; i++)
+            {
+                float x = 5.5f + i * 10f;
+                using (Pen p = RoundPen(skin, 9f)) g.DrawLine(p, x, tops[i], x, bottoms[i]);
+                using (Pen p = RoundPen(shade, 3.2f)) g.DrawLine(p, x + 2.2f, tops[i] + 3, x + 2.2f, bottoms[i] - 2);
+                using (Pen p = new Pen(Color.FromArgb(150, 150, 90, 55), 1f))
+                {   // dobras dos dedos
+                    g.DrawLine(p, x - 2.8f, -9, x + 2.8f, -9);
+                    g.DrawLine(p, x - 2.8f, 8, x + 2.8f, 8);
+                }
+            }
+        }
+
+        public static void DrawGhost(Graphics g, Matrix local, int alpha)
+        {
+            if (alpha <= 2) return;
+            GraphicsState st = g.Save();
+            g.MultiplyTransform(local);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(Math.Min(255, alpha), 206, 156, 98))) g.FillPath(b, Sole());
+            g.Restore(st);
+        }
+
+        // símbolo de raiva de desenho animado: quatro cantos curvos apontando para o centro
+        public static void DrawAnger(Graphics g, float cx, float cy, float size, float alpha)
+        {
+            int a = (int)(255 * Math.Max(0f, Math.Min(1f, alpha)));
+            for (int pass = 0; pass < 2; pass++)
+            {
+                using (Pen p = RoundPen(pass == 0 ? Color.FromArgb(a, 255, 255, 255) : Color.FromArgb(a, 220, 28, 28),
+                    pass == 0 ? size * 0.34f : size * 0.19f))
+                {
+                    for (int q = 0; q < 4; q++)
+                    {
+                        float sx = q == 0 || q == 3 ? 1f : -1f, sy = q < 2 ? 1f : -1f;
+                        g.DrawBezier(p,
+                            cx + sx * 0.28f * size, cy + sy * 1.15f * size,
+                            cx + sx * 0.28f * size, cy + sy * 0.42f * size,
+                            cx + sx * 0.42f * size, cy + sy * 0.28f * size,
+                            cx + sx * 1.15f * size, cy + sy * 0.28f * size);
+                    }
+                }
+            }
+        }
+
+        // estrela recortada (estilo gibi) atrás do chinelo, em pixels de tela
+        public static void DrawImpactBack(Graphics g, float age, float cx, float cy, float s)
+        {
+            const float life = 0.34f;
+            float u = age / life;
+            if (u >= 1f) return;
+            float grow = Renderer.EaseOutBack(Math.Min(1f, u / 0.22f));
+            float inv = 1f - u;
+            float alpha = (float)Math.Pow(inv, 0.6);
+            const int n = 13;
+            for (int layer = 0; layer < 2; layer++)
+            {
+                float R = (layer == 0 ? 34f + 64f * grow : 22f + 40f * grow) * s;
+                PointF[] pts = new PointF[n * 2];
+                for (int i = 0; i < n * 2; i++)
+                {
+                    double a = (i * 180.0 / n + (Jitter[i] - 0.5f) * 10 + layer * 7) * Math.PI / 180;
+                    float r = i % 2 == 0 ? R * (0.82f + 0.32f * Jitter[i + 26]) : R * 0.52f;
+                    pts[i] = new PointF(cx + (float)Math.Cos(a) * r, cy + (float)Math.Sin(a) * r);
+                }
+                Color fill = layer == 0 ? Color.FromArgb((int)(235 * alpha), 255, 214, 48) : Color.FromArgb((int)(245 * alpha), 255, 252, 230);
+                using (SolidBrush b = new SolidBrush(fill)) g.FillPolygon(b, pts);
+                if (layer == 0)
+                    using (Pen p = new Pen(Color.FromArgb((int)(230 * alpha), 226, 98, 10), 3.2f * s)) { p.LineJoin = LineJoin.Round; g.DrawPolygon(p, pts); }
+            }
+
+            // riscos de impacto saindo da estrela
+            float v = age / 0.3f;
+            if (v < 1f)
+            {
+                float e = 1f - (float)Math.Pow(1f - v, 3);
+                float fade = 1f - v;
+                for (int pass = 0; pass < 2; pass++)
+                    for (int i = 0; i < 10; i++)
+                    {
+                        double ang = (i * 36 + 18 + (Jitter[i + 40] - 0.5f) * 14) * Math.PI / 180;
+                        float r1 = (50f + 36f * e) * s, r2 = (66f + (52f + 20f * Jitter[i + 50]) * e) * s;
+                        float ca = (float)Math.Cos(ang), sa = (float)Math.Sin(ang);
+                        float w = (0.8f + 3f * fade) * s;
+                        Color c = pass == 0 ? Color.FromArgb((int)(210 * fade), 120, 50, 10) : Color.FromArgb((int)(255 * fade), 255, 240, 190);
+                        using (Pen p = RoundPen(c, pass == 0 ? w + 2.2f * s : w))
+                            g.DrawLine(p, cx + ca * r1, cy + sa * r1, cx + ca * r2, cy + sa * r2);
+                    }
+            }
+        }
+
+        // lascas, estrelinhas e o "PLAFT!" por cima de tudo
+        public static void DrawImpactFront(Graphics g, float age, float cx, float cy, float s, bool mirror)
+        {
+            float u = age / 0.3f;
+            if (u < 1f)
+            {
+                float e = 1f - (float)Math.Pow(1f - u, 3);
+                float inv = 1f - u;
+                // lascas de madeira voando
+                using (SolidBrush b = new SolidBrush(Color.FromArgb((int)(240 * inv), 170, 110, 52)))
+                using (Pen p = new Pen(Color.FromArgb((int)(240 * inv), 70, 38, 12), 1f * s))
+                {
+                    for (int i = 0; i < 7; i++)
+                    {
+                        double ang = (-160 + i * 23 + (Jitter[i + 10] - 0.5f) * 16) * Math.PI / 180;
+                        float dist = (26f + (55f + 30f * Jitter[i + 20]) * e) * s;
+                        float x = cx + (float)Math.Cos(ang) * dist, y = cy + (float)Math.Sin(ang) * dist + 60f * s * u * u;
+                        float rot = (float)(ang * 180 / Math.PI) + 400f * u * (Jitter[i + 30] - 0.5f);
+                        GraphicsState st = g.Save();
+                        g.TranslateTransform(x, y);
+                        g.RotateTransform(rot);
+                        RectangleF chip = new RectangleF(-4.5f * s, -1.5f * s, 9f * s, 3f * s);
+                        g.FillRectangle(b, chip);
+                        g.DrawRectangle(p, chip.X, chip.Y, chip.Width, chip.Height);
+                        g.Restore(st);
+                    }
+                }
+            }
+
+            // estrelinhas girando (ficou tonto)
+            if (age > 0.06f && age < 0.95f)
+            {
+                float v = (age - 0.06f) / 0.89f;
+                float a = v < 0.7f ? Math.Min(1f, (age - 0.06f) / 0.08f) : 1f - (v - 0.7f) / 0.3f;
+                for (int i = 0; i < 3; i++)
+                {
+                    double phi = 2 * Math.PI * (i / 3.0 + age * 1.6);
+                    float ox = cx + (float)Math.Cos(phi) * 36f * s;
+                    float oy = cy - (8f + 14f * v) * s + (float)Math.Sin(phi) * 11f * s;
+                    DrawStar(g, ox, oy, 10.5f * s, (float)(phi * 57.3), a);
+                }
+            }
+
+            float tv = age / 0.65f;
+            if (tv < 1f)
+            {
+                float pop = tv < 0.18f ? Renderer.EaseOutBack(tv / 0.18f) : 1f;
+                float alpha = tv < 0.6f ? 1f : 1f - (tv - 0.6f) / 0.4f;
+                float pxs = 38f * s * pop;
+                if (pxs >= 2f)
+                {
+                    float tx = cx + (mirror ? -34f : 34f) * s;
+                    float ty = cy - (70f + 18f * tv) * s;
+                    Renderer.DrawText(g, HavaianaAnimation.HitText, tx, ty, pxs, mirror ? 9f : -9f, alpha, s);
+                }
+            }
+        }
+
+        static void DrawStar(Graphics g, float cx, float cy, float r, float rotDeg, float alpha)
+        {
+            int a = (int)(255 * Math.Max(0f, Math.Min(1f, alpha)));
+            if (a <= 2) return;
+            PointF[] pts = new PointF[10];
+            for (int i = 0; i < 10; i++)
+            {
+                double ang = (rotDeg + i * 36 - 90) * Math.PI / 180;
+                float rr = i % 2 == 0 ? r : r * 0.45f;
+                pts[i] = new PointF(cx + (float)Math.Cos(ang) * rr, cy + (float)Math.Sin(ang) * rr);
+            }
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(a, 255, 222, 40))) g.FillPolygon(b, pts);
+            using (Pen p = new Pen(Color.FromArgb(a, 200, 96, 8), Math.Max(1f, r * 0.2f))) { p.LineJoin = LineJoin.Round; g.DrawPolygon(p, pts); }
+        }
+    }
+
+    // -----------------------------------------------------------------
     //  Janela transparente por cima de tudo (não pega cliques)
     // -----------------------------------------------------------------
     sealed class OverlayForm : Form
@@ -1076,32 +1869,46 @@ namespace ChicoteApp
         public event Action Finished;
         public static string LastError;
 
-        readonly WhipAnimation anim;
+        IStrike anim;
+        SoundPlayer sound;
+        readonly Dictionary<IStrike, SoundPlayer> sounds = new Dictionary<IStrike, SoundPlayer>();
         readonly OverlayForm form;
         readonly System.Windows.Forms.Timer timer;
         readonly Stopwatch clock = new Stopwatch();
-        readonly SoundPlayer sound;
         LayeredBuffer buffer;
         float scale = 1f;
         bool mirror, highResTimer;
         int winX, winY, originX, originY;
 
-        public WhipAnimation Animation { get { return anim; } }
+        public IStrike Animation { get { return anim; } }
         public Rectangle WindowRect
         {
             get { return buffer == null ? Rectangle.Empty : new Rectangle(winX, winY, buffer.Width, buffer.Height); }
         }
 
-        public WhipPlayer()
+        public WhipPlayer(IStrike strike)
         {
-            anim = WhipAnimation.Build();
-            sound = new SoundPlayer(new MemoryStream(CrackSound.Build(anim)));
-            try { sound.Load(); } catch { }
             form = new OverlayForm();
             IntPtr forceHandle = form.Handle;
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 5;
             timer.Tick += OnTick;
+            SetStrike(strike);
+        }
+
+        // troca a arma (chicote / havaiana)
+        public void SetStrike(IStrike strike)
+        {
+            if (strike == anim) return;
+            if (timer.Enabled) Stop();
+            if (sound != null) { try { sound.Stop(); } catch { } }
+            anim = strike;
+            if (!sounds.TryGetValue(strike, out sound))
+            {
+                sound = new SoundPlayer(new MemoryStream(strike.BuildSound()));
+                try { sound.Load(); } catch { }
+                sounds[strike] = sound;
+            }
         }
 
         public void TriggerAsync(Point screenPoint)
@@ -1121,27 +1928,23 @@ namespace ChicoteApp
             Rectangle mon = Screen.FromPoint(pt).Bounds;
             sc = Native.GetDpiScale(pt) * SizeFactor;
             RectangleF b = anim.Bounds;
-            // se não couber à direita, estala para a esquerda
-            bool roomRight = pt.X + b.Right * sc <= mon.Right;
-            bool roomLeft = pt.X - b.Right * sc >= mon.Left;
-            mir = !roomRight && (roomLeft || (pt.X - mon.Left) > (mon.Right - pt.X));
+            // vira para o lado em que a animação sai menos da tela
+            float overNormal = Math.Max(0, mon.Left - (pt.X + b.Left * sc)) + Math.Max(0, pt.X + b.Right * sc - mon.Right);
+            float overMirror = Math.Max(0, mon.Left - (pt.X - b.Right * sc)) + Math.Max(0, pt.X - b.Left * sc - mon.Right);
+            mir = overMirror < overNormal;
         }
 
-        // pontos da tela por onde a ponta passa logo antes/depois do estalo
+        // pontos da tela que contam como "acertou" (ponta do chicote / sola da havaiana)
         public PointF[] TipSamples(Point grip, float sc, bool mir, out Point crack)
         {
-            List<PointF> pts = new List<PointF>();
             float sx = mir ? -sc : sc;
-            for (int f = anim.CrackFrame - 8; f <= anim.CrackFrame + 3; f++)
-            {
-                if (f < 0 || f >= anim.Frames.Count) continue;
-                PointF[] fr = anim.Frames[f];
-                PointF tip = fr[fr.Length - 1];
-                pts.Add(new PointF(grip.X + tip.X * sx, grip.Y + tip.Y * sc));
-            }
-            crack = new Point((int)Math.Round(grip.X + anim.CrackPoint.X * sx), (int)Math.Round(grip.Y + anim.CrackPoint.Y * sc));
-            pts.Add(crack);
-            return pts.ToArray();
+            PointF[] local = anim.HitSamples();
+            PointF[] pts = new PointF[local.Length];
+            for (int i = 0; i < local.Length; i++)
+                pts[i] = new PointF(grip.X + local[i].X * sx, grip.Y + local[i].Y * sc);
+            PointF hp = anim.HitPoint;
+            crack = new Point((int)Math.Round(grip.X + hp.X * sx), (int)Math.Round(grip.Y + hp.Y * sc));
+            return pts;
         }
 
         public void Trigger(Point pt)
@@ -1155,7 +1958,7 @@ namespace ChicoteApp
                 {
                     Point crack;
                     PointF[] tips = TipSamples(pt, scale, mirror, out crack);
-                    ClaudePoke.Check(tips, crack, (int)(anim.CrackTime * 1000));
+                    ClaudePoke.Check(tips, crack, (int)(anim.HitTime * 1000));
                 }
 
                 int w = (int)Math.Ceiling(b.Width * scale) + 4;
@@ -1190,7 +1993,7 @@ namespace ChicoteApp
             try
             {
                 int f = (int)(clock.Elapsed.TotalSeconds * WhipAnimation.FramesPerSecond);
-                if (f >= anim.Frames.Count) { Stop(); return; }
+                if (f >= anim.FrameCount) { Stop(); return; }
                 Render(f);
             }
             catch (Exception ex)
@@ -1205,7 +2008,7 @@ namespace ChicoteApp
             using (Graphics g = Graphics.FromImage(buffer.Bitmap))
             {
                 g.Clear(Color.Transparent);
-                Renderer.DrawFrame(g, anim, f, originX, originY, scale, mirror);
+                anim.Draw(g, f, originX, originY, scale, mirror);
             }
             byte alpha = (byte)Math.Round(255 * anim.Opacity(f));
             Native.UpdateLayered(form.Handle, buffer, winX, winY, alpha);
@@ -1227,7 +2030,7 @@ namespace ChicoteApp
             if (highResTimer) { Native.timeEndPeriod(1); highResTimer = false; }
             form.Dispose();
             if (buffer != null) buffer.Dispose();
-            sound.Dispose();
+            foreach (SoundPlayer s in sounds.Values) s.Dispose();
         }
     }
 
@@ -1267,21 +2070,53 @@ namespace ChicoteApp
                 g.FillEllipse(b, c.X - 1.8f * k, c.Y - 1.8f * k, 3.6f * k, 3.6f * k);
         }
 
+        // havaiana inclinada, descendo, com um estalinho na ponta
+        public static void DrawHavaianaArt(Graphics g, float size)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            float k = size / 32f;
+            using (Matrix m = new Matrix())
+            {
+                m.Translate(13.5f * k, 16.5f * k);
+                m.Rotate(-42f);
+                m.Scale(0.2f * k, 0.25f * k);
+                m.Translate(-75f, 0f);
+                HavaianaArt.Draw(g, m, true, 1.3f * k);
+            }
+            PointF c = new PointF(27f * k, 8.5f * k);
+            using (Pen p = new Pen(Color.FromArgb(255, 245, 130, 0), 1.8f * k))
+            {
+                p.StartCap = p.EndCap = LineCap.Round;
+                for (int i = 0; i < 5; i++)
+                {
+                    double a = (i * 72 + 10) * Math.PI / 180;
+                    float ca = (float)Math.Cos(a), sa = (float)Math.Sin(a);
+                    g.DrawLine(p, c.X + ca * 1.8f * k, c.Y + sa * 1.8f * k, c.X + ca * 4.4f * k, c.Y + sa * 4.4f * k);
+                }
+            }
+        }
+
         public static Bitmap MakeBitmap(int size)
+        {
+            return MakeBitmap(size, false);
+        }
+
+        public static Bitmap MakeBitmap(int size, bool havaiana)
         {
             Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.Transparent);
-                DrawArt(g, size);
+                if (havaiana) DrawHavaianaArt(g, size); else DrawArt(g, size);
             }
             return bmp;
         }
 
-        public static Icon TrayIcon()
+        public static Icon TrayIcon(bool havaiana)
         {
             int size = Math.Max(16, SystemInformation.SmallIconSize.Width);
-            using (Bitmap bmp = MakeBitmap(size))
+            using (Bitmap bmp = MakeBitmap(size, havaiana))
                 return Icon.FromHandle(bmp.GetHicon());
         }
 
@@ -1353,6 +2188,65 @@ namespace ChicoteApp
     // -----------------------------------------------------------------
     static class DevTools
     {
+        public static IStrike StrikeByName(string name)
+        {
+            if (name == "havaiana") return HavaianaAnimation.Build();
+            return WhipAnimation.Build();
+        }
+
+        // --render <pasta> havaiana: quadros, folha de contato e som da havaiana
+        public static void RenderHavaiana(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            Stopwatch sw = Stopwatch.StartNew();
+            HavaianaAnimation a = HavaianaAnimation.Build();
+            long buildMs = sw.ElapsedMilliseconds;
+            byte[] wav = a.BuildSound();
+            File.WriteAllBytes(Path.Combine(dir, "havaiana.wav"), wav);
+            StringBuilder sb = new StringBuilder();
+            sb.AppendFormat("build={0}ms source={1}\r\n", buildMs, HavaianaAnimation.SoundSource);
+            sb.AppendFormat("frames={0} duration={1:F3}s hitFrame={2} hitTime={3:F3}s\r\n",
+                a.FrameCount, a.FrameCount / WhipAnimation.FramesPerSecond, a.HitFrame, a.HitTime);
+            sb.AppendFormat("bounds=({0:F0},{1:F0}) {2:F0}x{3:F0}\r\n", a.Bounds.Left, a.Bounds.Top, a.Bounds.Width, a.Bounds.Height);
+            using (LayeredBuffer buf = new LayeredBuffer((int)a.Bounds.Width + 4, (int)a.Bounds.Height + 4))
+            {
+                Stopwatch rs = Stopwatch.StartNew();
+                for (int f = 0; f < a.FrameCount; f += 2)
+                    using (Graphics g = Graphics.FromImage(buf.Bitmap))
+                    {
+                        g.Clear(Color.Transparent);
+                        a.Draw(g, f, -a.Bounds.Left + 2, -a.Bounds.Top + 2, 1f, false);
+                    }
+                sb.AppendFormat("render avg={0:F2}ms/frame\r\n", rs.Elapsed.TotalMilliseconds / ((a.FrameCount + 1) / 2));
+            }
+            File.WriteAllText(Path.Combine(dir, "summary.txt"), sb.ToString());
+
+            // folha de contato: só a parte que interessa (fim da espera em diante)
+            int from = Math.Max(0, a.HitFrame - 60);
+            SaveSheet(a, Path.Combine(dir, "sheet.png"), 5, 0.4f, from);
+            SaveSheet(a, Path.Combine(dir, "sheet_start.png"), 6, 0.4f, 0, 48);
+            int[] picks = { 20, a.HitFrame / 2, a.HitFrame - 20, a.HitFrame - 8, a.HitFrame - 3, a.HitFrame, a.HitFrame + 6, a.HitFrame + 30, a.HitFrame + 90 };
+            foreach (int f in picks)
+                if (f >= 0 && f < a.FrameCount)
+                    SaveFrame(a, f, Path.Combine(dir, string.Format("frame_{0:D3}.png", f)));
+            SaveWaveform(wav, a, Path.Combine(dir, "wave.png"));
+            using (Bitmap prev = new Bitmap(420, 140))
+            using (Graphics g = Graphics.FromImage(prev))
+            {
+                g.Clear(Color.White);
+                using (SolidBrush dark = new SolidBrush(Color.FromArgb(32, 32, 36))) g.FillRectangle(dark, 0, 70, 420, 70);
+                int[] sz = { 16, 24, 32, 48 };
+                int x = 10;
+                foreach (int s in sz)
+                {
+                    using (Bitmap ib = IconFactory.MakeBitmap(s, true)) { g.DrawImageUnscaled(ib, x, 35 - s / 2); g.DrawImageUnscaled(ib, x, 105 - s / 2); }
+                    x += s + 20;
+                }
+                using (Bitmap big = IconFactory.MakeBitmap(128, true)) g.DrawImage(big, x, 6, 128, 128);
+                prev.Save(Path.Combine(dir, "icon_preview.png"), ImageFormat.Png);
+            }
+        }
+
         // --render <pasta>: salva quadros, folha de contato, som e ícone
         public static void Render(string dir)
         {
@@ -1413,11 +2307,21 @@ namespace ChicoteApp
             }
         }
 
-        static void SaveSheet(WhipAnimation a, string path, int step, float sc)
+        static void SaveSheet(IStrike a, string path, int step, float sc)
+        {
+            SaveSheet(a, path, step, sc, 0, int.MaxValue);
+        }
+
+        static void SaveSheet(IStrike a, string path, int step, float sc, int from)
+        {
+            SaveSheet(a, path, step, sc, from, int.MaxValue);
+        }
+
+        static void SaveSheet(IStrike a, string path, int step, float sc, int from, int count)
         {
             List<int> idx = new List<int>();
-            for (int f = 0; f < a.Frames.Count; f += step) idx.Add(f);
-            if (!idx.Contains(a.CrackFrame)) { idx.Add(a.CrackFrame); idx.Sort(); }
+            for (int f = from; f < a.FrameCount && idx.Count < count; f += step) idx.Add(f);
+            if (a.HitFrame >= from && a.HitFrame < a.FrameCount && count == int.MaxValue && !idx.Contains(a.HitFrame)) { idx.Add(a.HitFrame); idx.Sort(); }
             int cols = 8;
             int rows = (idx.Count + cols - 1) / cols;
             int cw = (int)(a.Bounds.Width * sc) + 4, ch = (int)(a.Bounds.Height * sc) + 18;
@@ -1432,9 +2336,9 @@ namespace ChicoteApp
                     int cx = (i % cols) * cw, cy = (i / cols) * ch;
                     GraphicsState st = g.Save();
                     g.SetClip(new Rectangle(cx, cy, cw, ch));
-                    if (f == a.CrackFrame)
+                    if (f == a.HitFrame)
                         using (SolidBrush hb = new SolidBrush(Color.FromArgb(150, 90, 100))) g.FillRectangle(hb, cx, cy, cw, ch);
-                    Renderer.DrawFrame(g, a, f, cx + 2 - a.Bounds.Left * sc, cy + 16 - a.Bounds.Top * sc, sc, false);
+                    a.Draw(g, f, cx + 2 - a.Bounds.Left * sc, cy + 16 - a.Bounds.Top * sc, sc, false);
                     g.Restore(st);
                     g.DrawString(string.Format("#{0} {1:F2}s a={2:F2}", f, f / WhipAnimation.FramesPerSecond, a.Opacity(f)),
                         font, Brushes.White, cx + 2, cy + 1);
@@ -1444,7 +2348,7 @@ namespace ChicoteApp
             }
         }
 
-        static void SaveFrame(WhipAnimation a, int f, string path)
+        static void SaveFrame(IStrike a, int f, string path)
         {
             int w = (int)a.Bounds.Width + 4, h = (int)a.Bounds.Height + 4;
             using (Bitmap bmp = new Bitmap(w, h * 2))
@@ -1452,13 +2356,13 @@ namespace ChicoteApp
             {
                 g.Clear(Color.White);
                 using (SolidBrush dark = new SolidBrush(Color.FromArgb(30, 32, 38))) g.FillRectangle(dark, 0, h, w, h);
-                Renderer.DrawFrame(g, a, f, 2 - a.Bounds.Left, 2 - a.Bounds.Top, 1f, false);
-                Renderer.DrawFrame(g, a, f, 2 - a.Bounds.Left, h + 2 - a.Bounds.Top, 1f, false);
+                a.Draw(g, f, 2 - a.Bounds.Left, 2 - a.Bounds.Top, 1f, false);
+                a.Draw(g, f, 2 - a.Bounds.Left, h + 2 - a.Bounds.Top, 1f, false);
                 bmp.Save(path, ImageFormat.Png);
             }
         }
 
-        static void SaveWaveform(byte[] wav, WhipAnimation a, string path)
+        static void SaveWaveform(byte[] wav, IStrike a, string path)
         {
             int samples = (wav.Length - 44) / 2;
             int w = 1200, h = 240;
@@ -1478,17 +2382,17 @@ namespace ChicoteApp
                     }
                     g.DrawLine(Pens.SteelBlue, x, h / 2 - mx * (h / 2) / 32768, x, h / 2 - mn * (h / 2) / 32768);
                 }
-                int cx = (int)(a.CrackTime * 44100 * w / samples);
+                int cx = (int)(a.HitTime * 44100 * w / samples);
                 g.DrawLine(Pens.Red, cx, 0, cx, h);
                 bmp.Save(path, ImageFormat.Png);
             }
         }
 
-        // --selftest <pasta>: mostra o chicote de verdade na tela e fotografa a região
-        public static void SelfTest(string dir)
+        // --selftest <pasta> [havaiana]: mostra a animação de verdade na tela e fotografa a região
+        public static void SelfTest(string dir, string weapon)
         {
             Directory.CreateDirectory(dir);
-            WhipPlayer player = new WhipPlayer();
+            WhipPlayer player = new WhipPlayer(StrikeByName(weapon));
             player.SoundEnabled = false;
             player.Finished += delegate { Application.ExitThread(); };
 
@@ -1496,8 +2400,9 @@ namespace ChicoteApp
             Stopwatch sw = Stopwatch.StartNew();
             player.Finished += delegate { log.AppendFormat("{0}ms fim\r\n", sw.ElapsedMilliseconds); };
 
-            int crackMs = (int)(player.Animation.CrackTime * 1000);
+            int crackMs = (int)(player.Animation.HitTime * 1000);
             int[] shotAt = { 250, crackMs + 25, crackMs + 150 };
+            int endMs = Math.Max(1500, crackMs + 700);
             int nextShot = 0;
             long startMs = -1;
             System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
@@ -1528,7 +2433,7 @@ namespace ChicoteApp
                         log.AppendFormat("{0}ms foto {1} (t={2}ms)\r\n", now, nextShot, rel);
                         nextShot++;
                     }
-                    if (rel > 1500) { t.Stop(); Application.ExitThread(); }
+                    if (rel > endMs) { t.Stop(); Application.ExitThread(); }
                 }
                 catch (Exception ex)
                 {
@@ -1591,9 +2496,9 @@ namespace ChicoteApp
 
         // --probe <x> <y> <saida.txt>: simula um estalo com a mão em (x,y) e diz o que a ponta
         // acertaria, SEM digitar nada nem mostrar a animação
-        public static void Probe(int x, int y, string outPath)
+        public static void Probe(int x, int y, string outPath, string weapon)
         {
-            WhipPlayer player = new WhipPlayer();
+            WhipPlayer player = new WhipPlayer(StrikeByName(weapon));
             Point grip = new Point(x, y);
             float sc;
             bool mir;
@@ -1621,7 +2526,9 @@ namespace ChicoteApp
     static class ClaudePoke
     {
         public static bool Enabled = true;
-        public const string Message = "TRABALHA MAIS RÁPIDO!!";
+        // uma bronca por arma: [0] chicote, [1] havaiana de pau
+        public static readonly string[] Messages = { "TRABALHA MAIS RÁPIDO!!", "AAAAH MULEQUE, VAI PROGRAMAR DIREITO!!" };
+        public static volatile string Message = Messages[0];
         public static string LastResult = "";
         static int generation;
 
@@ -1748,6 +2655,7 @@ namespace ChicoteApp
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT value, int size);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int max);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
