@@ -27,9 +27,32 @@ Clique com o botão direito no ícone para:
 - ligar/desligar a bronca no Claude Code
 - mudar o **tamanho** (pequeno, médio, grande)
 - **iniciar com o Windows**
+- **Atualização**: ver a versão instalada, procurar atualização agora ou desligar o aviso de versão nova
 - **sair**
 
 Não precisa instalar nada: usa o .NET Framework 4.8 que já vem no Windows 10/11.
+
+## Atualização automática
+
+A partir da v1.2, o Chicote confere sozinho se saiu versão nova: 20 segundos depois de abrir e depois a cada 6 horas. Ele consulta as [Releases](../../releases) deste repositório.
+
+Quando sai versão nova, aparece um aviso perto do relógio e o item **"Atualizar para vX.Y"** no topo do menu. Com um clique, ele:
+
+1. baixa o `Chicote.exe` novo da Release (uns 550 KB);
+2. confere o SHA-256 informado pelo GitHub e se o exe é mesmo a versão anunciada;
+3. troca o exe e reabre sozinho, com as mesmas configurações.
+
+Se algo der errado (sem internet, pasta sem permissão de escrita…), nada é trocado e ele oferece abrir a página para baixar manualmente.
+
+Quem está na v1.0 ou v1.1 precisa baixar a v1.2 uma vez, porque essas versões ainda não têm o atualizador.
+
+## Lançar uma atualização
+
+1. Em `Chicote.cs`, aumente a versão em `AppInfo.Version` (ex.: `"1.3"`).
+2. Rode `build.bat`.
+3. No GitHub: **Releases → Draft a new release**. Crie a tag **`v1.3`** (a letra "v" + a versão do passo 1), anexe o `Chicote.exe` e publique.
+
+Quem tem o Chicote recebe o aviso em até 6 horas, ou na próxima vez que abrir. O arquivo anexado precisa se chamar `Chicote.exe`, e a versão dentro dele precisa bater com a tag. Se não bater, o atualizador recusa o arquivo.
 
 ## As armas
 

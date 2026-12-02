@@ -17,15 +17,32 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Media;
+using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Automation;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("Chicote")]
+[assembly: AssemblyProduct("Chicotada no Claude Code")]
+[assembly: AssemblyVersion(ChicoteApp.AppInfo.Version)]
+[assembly: AssemblyFileVersion(ChicoteApp.AppInfo.Version)]
+
 namespace ChicoteApp
 {
+    static class AppInfo
+    {
+        // A cada atualização: aumente aqui, compile e publique uma Release com a tag "v" + Version
+        // (ex.: "1.3" -> tag v1.3) e o Chicote.exe anexado. Quem tem o Chicote recebe o aviso.
+        public const string Version = "1.2";
+        public const string Repo = "Brunnosanttos/chicotada-no-claude-code";
+    }
+
     // -----------------------------------------------------------------
     //  Ponto de entrada
     // -----------------------------------------------------------------
@@ -57,6 +74,12 @@ namespace ChicoteApp
                 return;
             }
             if (cmd == "--probe" && args.Length > 3) { DevTools.Probe(int.Parse(args[1]), int.Parse(args[2]), args[3], weapon); return; }
+            if (cmd == "--update-test" && args.Length > 2) { DevTools.UpdateTest(args[1], args[2], args.Length > 3 && args[3] == "install"); return; }
+
+            // depois de uma atualização: espera a versão antiga fechar e apaga o exe velho
+            bool updated = cmd == "--updated";
+            if (updated) Updater.FinishUpdate(args.Length > 1 ? args[1] : "");
+            else Updater.CleanUp();
 
             bool isNew;
             using (Mutex mutex = new Mutex(true, "Local\\ChicoteMouse_SingleInstance", out isNew))
@@ -68,7 +91,7 @@ namespace ChicoteApp
                     return;
                 }
                 bool quiet = Array.IndexOf(args, "--autostart") >= 0;
-                Application.Run(new TrayApp(quiet));
+                Application.Run(new TrayApp(quiet, updated));
             }
         }
     }
@@ -90,8 +113,21 @@ namespace ChicoteApp
         readonly IStrike[] weapons;
         int weapon;
 
-        public TrayApp(bool quiet)
+        // atualização
+        readonly Control ui;                       // para voltar à thread da interface
+        readonly System.Windows.Forms.Timer updateTimer;
+        readonly ToolStripMenuItem miUpdateNow, miUpdateAuto;
+        readonly ToolStripSeparator miUpdateSep;
+        UpdateInfo pending;
+        Version notified;
+        bool checking, updating, balloonIsUpdate;
+        const int FirstCheckMs = 20 * 1000;          // 20 s depois de abrir
+        const int CheckEveryMs = 6 * 60 * 60 * 1000; // depois, a cada 6 horas
+
+        public TrayApp(bool quiet, bool updated)
         {
+            ui = new Control();
+            IntPtr uiHandle = ui.Handle;           // cria a janela agora, nesta thread
             weapons = new IStrike[] { WhipAnimation.Build(), HavaianaAnimation.Build() };
             weapon = ReadSetting("Arma", 0) == 1 ? 1 : 0;
             player = new WhipPlayer(weapons[weapon]);
@@ -99,6 +135,16 @@ namespace ChicoteApp
             player.SizeFactor = ReadSetting("Tamanho", 100) / 100f;
 
             ContextMenuStrip menu = new ContextMenuStrip();
+
+            // aparece só quando sai versão nova
+            miUpdateNow = new ToolStripMenuItem("Atualizar");
+            miUpdateNow.Font = new Font(miUpdateNow.Font, FontStyle.Bold);
+            miUpdateNow.Visible = false;
+            miUpdateNow.Click += delegate { StartUpdate(); };
+            menu.Items.Add(miUpdateNow);
+            miUpdateSep = new ToolStripSeparator();
+            miUpdateSep.Visible = false;
+            menu.Items.Add(miUpdateSep);
 
             ToolStripMenuItem miTest = new ToolStripMenuItem("Testar agora");
             miTest.Font = new Font(miTest.Font, FontStyle.Bold);
@@ -147,6 +193,23 @@ namespace ChicoteApp
                 miStartup.Checked = IsStartupEnabled();
             };
             menu.Items.Add(miStartup);
+
+            ToolStripMenuItem miUpdate = new ToolStripMenuItem("Atualização");
+            ToolStripMenuItem miVersion = new ToolStripMenuItem("Versão instalada: " + Updater.Pretty(Updater.Current));
+            miVersion.Enabled = false;
+            miUpdate.DropDownItems.Add(miVersion);
+            ToolStripMenuItem miCheck = new ToolStripMenuItem("Procurar atualização agora");
+            miCheck.Click += delegate { CheckForUpdate(true); };
+            miUpdate.DropDownItems.Add(miCheck);
+            miUpdateAuto = new ToolStripMenuItem("Avisar quando sair versão nova");
+            miUpdateAuto.Checked = ReadSetting("AvisarAtualizacao", 1) != 0;
+            miUpdateAuto.Click += delegate
+            {
+                miUpdateAuto.Checked = !miUpdateAuto.Checked;
+                WriteSetting("AvisarAtualizacao", miUpdateAuto.Checked ? 1 : 0);
+            };
+            miUpdate.DropDownItems.Add(miUpdateAuto);
+            menu.Items.Add(miUpdate);
             menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem miExit = new ToolStripMenuItem("Sair");
@@ -158,10 +221,26 @@ namespace ChicoteApp
 
             tray = new NotifyIcon();
             tray.Icon = IconFactory.TrayIcon(weapon == 1);
-            tray.Text = "Chicote - aperte os 2 botões do mouse";
+            tray.Text = "Chicote " + Updater.Pretty(Updater.Current) + " - aperte os 2 botões do mouse";
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { player.TriggerAtScreenCenter(); };
+            tray.BalloonTipClicked += delegate
+            {
+                bool wasUpdate = balloonIsUpdate;
+                balloonIsUpdate = false;
+                if (wasUpdate) StartUpdate();
+            };
+            tray.BalloonTipClosed += delegate { balloonIsUpdate = false; };
             tray.Visible = true;
+
+            updateTimer = new System.Windows.Forms.Timer();
+            updateTimer.Interval = FirstCheckMs;
+            updateTimer.Tick += delegate
+            {
+                updateTimer.Interval = CheckEveryMs;
+                if (miUpdateAuto.Checked) CheckForUpdate(false);
+            };
+            updateTimer.Start();
 
             MouseHook.BothButtonsPressed += player.TriggerAsync;
             if (!MouseHook.Install())
@@ -170,12 +249,105 @@ namespace ChicoteApp
                     "Chicote", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
 
-            if (!quiet)
+            if (updated)
+            {
+                tray.ShowBalloonTip(5000, "Chicote atualizado para " + Updater.Pretty(Updater.Current) + "!",
+                    "Tudo pronto. Suas configurações continuam as mesmas.", ToolTipIcon.Info);
+            }
+            else if (!quiet)
             {
                 tray.ShowBalloonTip(4000, weapon == 1 ? "Havaiana de pau pronta!" : "Chicote pronto!",
                     "Aperte os dois botões do mouse ao mesmo tempo.\n" +
                     "Para trocar a arma ou sair, clique com o botão direito neste ícone.", ToolTipIcon.Info);
             }
+        }
+
+        // procura versão nova numa thread separada; manual = o usuário pediu pelo menu
+        void CheckForUpdate(bool manual)
+        {
+            if (checking || updating) return;
+            checking = true;
+            Thread t = new Thread(delegate()
+            {
+                UpdateInfo found = null;
+                Exception error = null;
+                try { found = Updater.Check(); }
+                catch (Exception ex) { error = ex; }
+                try { ui.BeginInvoke(new Action(delegate { checking = false; OnUpdateChecked(found, error, manual); })); }
+                catch (InvalidOperationException) { } // o programa já fechou
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void OnUpdateChecked(UpdateInfo found, Exception error, bool manual)
+        {
+            if (error != null)
+            {
+                if (manual)
+                    MessageBox.Show("Não consegui procurar atualização:\n" + error.Message, "Chicote",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (found == null)
+            {
+                if (manual)
+                    MessageBox.Show("Você já está com a versão mais nova (" + Updater.Pretty(Updater.Current) + ").",
+                        "Chicote", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            pending = found;
+            string ver = Updater.Pretty(found.Version);
+            miUpdateNow.Text = "Atualizar para " + ver;
+            miUpdateNow.Visible = true;
+            miUpdateSep.Visible = true;
+            if (manual)
+            {
+                if (MessageBox.Show("Saiu o Chicote " + ver + " (você está com a " + Updater.Pretty(Updater.Current) + ").\n\nAtualizar agora?",
+                        "Chicote", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    StartUpdate();
+            }
+            else if (!found.Version.Equals(notified))
+            {
+                notified = found.Version;   // avisa uma vez por versão
+                balloonIsUpdate = true;
+                tray.ShowBalloonTip(10000, "Nova versão do Chicote: " + ver, "Clique aqui para atualizar.", ToolTipIcon.Info);
+            }
+        }
+
+        void StartUpdate()
+        {
+            if (pending == null || updating) return;
+            updating = true;
+            UpdateInfo u = pending;
+            string ver = Updater.Pretty(u.Version);
+            miUpdateNow.Enabled = false;
+            miUpdateNow.Text = "Atualizando para " + ver + "...";
+            Thread t = new Thread(delegate()
+            {
+                string exe = null;
+                Exception error = null;
+                try { exe = Updater.Install(u); }
+                catch (Exception ex) { error = ex; }
+                ui.BeginInvoke(new Action(delegate
+                {
+                    if (error == null)
+                    {
+                        try { Updater.Relaunch(exe); ExitThread(); return; }
+                        catch (Exception ex) { error = ex; }
+                    }
+                    updating = false;
+                    miUpdateNow.Enabled = true;
+                    miUpdateNow.Text = "Atualizar para " + ver;
+                    if (MessageBox.Show("Não consegui atualizar sozinho:\n" + error.Message +
+                            "\n\nQuer abrir a página do GitHub para baixar a versão nova?", "Chicote",
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                        Updater.OpenPage(u);
+                }));
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         static string PokeLabel()
@@ -276,11 +448,193 @@ namespace ChicoteApp
 
         protected override void ExitThreadCore()
         {
+            updateTimer.Stop();
+            updateTimer.Dispose();
             MouseHook.Uninstall();
             tray.Visible = false;
             tray.Dispose();
             player.Dispose();
+            // "ui" fica viva até o processo acabar: uma thread de atualização ainda pode chamar BeginInvoke nela
             base.ExitThreadCore();
+        }
+    }
+
+    // -----------------------------------------------------------------
+    //  Atualização automática: confere a última Release no GitHub,
+    //  baixa o Chicote.exe novo, confere o SHA-256 e se troca por ele.
+    // -----------------------------------------------------------------
+    sealed class UpdateInfo
+    {
+        public Version Version;
+        public string Tag, PageUrl, DownloadUrl, Sha256;
+        public long Size;
+    }
+
+    static class Updater
+    {
+        const string ApiLatest = "https://api.github.com/repos/" + AppInfo.Repo + "/releases/latest";
+        const string PageLatest = "https://github.com/" + AppInfo.Repo + "/releases/latest";
+        const string AssetName = "Chicote.exe";
+        public static string ApiOverride;   // só para teste (--update-test), aponta para um servidor local
+
+        public static Version Current
+        {
+            get { return Normalize(typeof(Updater).Assembly.GetName().Version); }
+        }
+
+        public static string Pretty(Version v)
+        {
+            return "v" + (v.Build > 0 ? v.ToString(3) : v.ToString(2));
+        }
+
+        static Version Normalize(Version v)
+        {
+            return new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
+        }
+
+        static Version ParseTag(string tag)
+        {
+            Version v;
+            string s = (tag ?? "").Trim().TrimStart('v', 'V');
+            return Version.TryParse(s, out v) ? Normalize(v) : null;
+        }
+
+        static WebClient NewClient()
+        {
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2 (exigido pelo GitHub)
+            WebClient wc = new WebClient();
+            wc.Encoding = Encoding.UTF8;
+            wc.Headers[HttpRequestHeader.UserAgent] = "Chicote-Updater/" + AppInfo.Version;
+            return wc;
+        }
+
+        static string Str(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d.TryGetValue(key, out v) ? v as string : null;
+        }
+
+        static bool TrustedDownload(string url)
+        {
+            if (url == null) return false;
+            if (ApiOverride != null) return url.StartsWith("http://127.0.0.1:") || url.StartsWith("http://localhost:");
+            return url.StartsWith("https://github.com/" + AppInfo.Repo + "/releases/download/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // devolve a última Release se ela for mais nova que este exe; null se já está em dia
+        public static UpdateInfo Check()
+        {
+            string json;
+            using (WebClient wc = NewClient())
+            {
+                wc.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
+                json = wc.DownloadString(ApiOverride ?? ApiLatest);
+            }
+            Dictionary<string, object> rel = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+            if (rel == null) throw new InvalidDataException("resposta estranha do GitHub");
+
+            UpdateInfo u = new UpdateInfo();
+            u.Tag = Str(rel, "tag_name");
+            u.Version = ParseTag(u.Tag);
+            if (u.Version == null) throw new InvalidDataException("versão inválida na Release: " + u.Tag);
+            if (u.Version <= Current) return null;
+
+            string page = Str(rel, "html_url");
+            u.PageUrl = page != null && page.StartsWith("https://github.com/" + AppInfo.Repo + "/", StringComparison.OrdinalIgnoreCase)
+                ? page : PageLatest;
+            object assets;
+            if (rel.TryGetValue("assets", out assets) && assets is object[])
+            {
+                foreach (object o in (object[])assets)
+                {
+                    Dictionary<string, object> a = o as Dictionary<string, object>;
+                    if (a == null || !string.Equals(Str(a, "name"), AssetName, StringComparison.OrdinalIgnoreCase)) continue;
+                    u.DownloadUrl = Str(a, "browser_download_url");
+                    object size;
+                    if (a.TryGetValue("size", out size) && size != null) u.Size = Convert.ToInt64(size);
+                    string digest = Str(a, "digest");
+                    if (digest != null && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                        u.Sha256 = digest.Substring(7).ToLowerInvariant();
+                    break;
+                }
+            }
+            return u;
+        }
+
+        // baixa, confere e troca o exe; devolve o caminho do exe (o mesmo de antes)
+        public static string Install(UpdateInfo u)
+        {
+            if (u.DownloadUrl == null) throw new InvalidOperationException("a Release " + u.Tag + " não tem o " + AssetName);
+            if (!TrustedDownload(u.DownloadUrl)) throw new InvalidOperationException("endereço de download inesperado");
+
+            string exe = Application.ExecutablePath;
+            string fresh = exe + ".new", old = exe + ".old";
+            TryDelete(fresh);
+            using (WebClient wc = NewClient()) wc.DownloadFile(u.DownloadUrl, fresh);
+            try
+            {
+                byte[] data = File.ReadAllBytes(fresh);
+                if (u.Size > 0 && data.Length != u.Size) throw new InvalidDataException("o download veio incompleto");
+                if (u.Sha256 != null)
+                {
+                    StringBuilder hex = new StringBuilder();
+                    using (SHA256 sha = SHA256.Create())
+                        foreach (byte b in sha.ComputeHash(data)) hex.Append(b.ToString("x2"));
+                    if (hex.ToString() != u.Sha256) throw new InvalidDataException("o arquivo baixado não confere com o do GitHub (SHA-256)");
+                }
+                // lê só o cabeçalho do exe novo (não executa nada): tem que ser o Chicote da versão anunciada
+                Version got = Normalize(AssemblyName.GetAssemblyName(fresh).Version);
+                if (got < u.Version)
+                    throw new InvalidDataException("a Release " + u.Tag + " tem um Chicote.exe da versão " + Pretty(got));
+
+                TryDelete(old);
+                File.Move(exe, old);            // o Windows deixa renomear um exe que está rodando
+                try { File.Move(fresh, exe); }
+                catch { File.Move(old, exe); throw; }
+            }
+            catch { TryDelete(fresh); throw; }
+            return exe;
+        }
+
+        public static void Relaunch(string exe)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(exe, "--updated " + Process.GetCurrentProcess().Id);
+            psi.UseShellExecute = false;
+            psi.WorkingDirectory = Path.GetDirectoryName(exe);
+            Process.Start(psi).Dispose();
+        }
+
+        public static void OpenPage(UpdateInfo u)
+        {
+            try { Process.Start(u != null && u.PageUrl != null ? u.PageUrl : PageLatest); } catch { }
+        }
+
+        // chamado pela versão nova: espera a antiga fechar e apaga o exe velho
+        public static void FinishUpdate(string pidArg)
+        {
+            int pid;
+            if (int.TryParse(pidArg, out pid))
+            {
+                try { using (Process p = Process.GetProcessById(pid)) p.WaitForExit(15000); }
+                catch { } // já fechou
+            }
+            string old = Application.ExecutablePath + ".old";
+            for (int i = 0; i < 20 && File.Exists(old); i++)
+            {
+                TryDelete(old);
+                if (File.Exists(old)) Thread.Sleep(250);
+            }
+        }
+
+        public static void CleanUp()
+        {
+            TryDelete(Application.ExecutablePath + ".old");
+            TryDelete(Application.ExecutablePath + ".new");
+        }
+
+        static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
         }
     }
 
@@ -2492,6 +2846,35 @@ namespace ChicoteApp
             };
             Application.Run(f);
             File.WriteAllText(outPath, result, Encoding.UTF8);
+        }
+
+        // --update-test <api|github> <saida.txt> [install]: procura atualização (e, com "install",
+        // baixa, troca o exe e reabre a versão nova), sem interface
+        public static void UpdateTest(string api, string outPath, bool install)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("atual: " + Updater.Pretty(Updater.Current) + " exe=" + Application.ExecutablePath);
+            if (api != "github") Updater.ApiOverride = api;
+            try
+            {
+                UpdateInfo u = Updater.Check();
+                if (u == null) sb.AppendLine("em dia");
+                else
+                {
+                    sb.AppendLine(string.Format("nova: {0} tag={1} tamanho={2} sha256={3}", Updater.Pretty(u.Version), u.Tag, u.Size, u.Sha256));
+                    sb.AppendLine("pagina: " + u.PageUrl);
+                    sb.AppendLine("download: " + u.DownloadUrl);
+                    if (install)
+                    {
+                        string exe = Updater.Install(u);
+                        sb.AppendLine("trocado: " + exe);
+                        Updater.Relaunch(exe);
+                        sb.AppendLine("reaberto");
+                    }
+                }
+            }
+            catch (Exception ex) { sb.AppendLine("ERRO: " + ex.Message); }
+            File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
         }
 
         // --probe <x> <y> <saida.txt>: simula um estalo com a mão em (x,y) e diz o que a ponta
