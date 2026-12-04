@@ -105,7 +105,8 @@ Sem nenhum desses arquivos, o programa usa sons sintetizados.
 
 - Se a janela em foco for de um programa aberto como administrador, o Windows não deixa o Chicote ver os cliques.
 - Jogos em tela cheia exclusiva escondem a animação.
-- O botão direito continua chegando ao programa embaixo do cursor, então menus de contexto podem abrir. O Chicote fecha o menu antes de digitar no Claude.
+- Se você apertar o **esquerdo primeiro**, o clique direito do gesto não chega ao programa embaixo do cursor e nenhum menu de contexto abre.
+- Se apertar o **direito primeiro**, ele já chegou ao programa e o menu de contexto pode abrir. No Claude, o Chicote fecha esse menu antes de digitar. Ele também confere se a frase entrou inteira antes de apertar Enter e, se veio cortada, digita de novo.
 
 ## Créditos
 

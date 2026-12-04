@@ -16,6 +16,22 @@ O Chicote é um programinha de bandeja para Windows. Quando os dois botões do m
   - `--typetest <saida.txt> [havaiana]`: testa a digitação da bronca numa janela de teste
   - `--probe <x> <y> <saida.txt> [havaiana]`: diz o que o golpe acertaria naquele ponto
   - `--update-test <github|url> <saida.txt> [install]`: procura atualização; com `install`, também troca o exe e reabre
+  - `--poke-sim <saida.txt> <atraso_ms> [chord|left|right|drop]`: roda a entrega da bronca (`ClaudePoke.Deliver`) no campo do app do Claude **sem apertar Enter**
+    - registra o texto do campo ao longo do tempo e apaga no fim;
+    - só roda com o campo vazio;
+    - `chord`/`left`/`right` clicam antes em cima do campo;
+    - `drop` finge que a 1ª digitação perdeu o começo, para testar a redigitação;
+    - feche o Chicote que estiver rodando antes, ou desligue a bronca dele (`Provocar`=0), senão ele reage aos cliques simulados.
+
+## A bronca no app do Claude (`ClaudePoke` em `Chicote.cs`)
+
+O clique direito do gesto abre o menu de contexto do app do Claude (Desfazer/Refazer/Recortar/Copiar/Colar/Selecionar tudo). Esse menu é uma janela própria do Chromium (`Chrome_WidgetWin_1`, sempre no topo, de ferramenta e sem foco), não um menu `#32768` do Windows. Enquanto ele está aberto, engole as teclas: a frase chegava como "AI PROGRAMAR DIREITO!!". Por isso há três camadas:
+
+1. **No gancho do mouse (`MouseHook`):** quando o esquerdo já está apertado, o direito do gesto é engolido (descer e subir). Se o direito veio primeiro, ele já passou e o "subir" **não** é engolido, porque isso deixaria o botão preso no Windows.
+2. **`CloseAppMenu`:** se esse menu estiver aberto, aperta Esc antes de digitar.
+   - Só no app do Claude, nunca no terminal.
+   - Só com o menu confirmado, porque no Claude o Esc também interrompe a resposta.
+3. **`Deliver`:** com o campo vazio antes, lê o texto do campo (UI Automation, `ValuePattern`) e só aperta Enter com a frase inteira. Se veio cortada, faz Ctrl+A e redigita.
 
 ## Lançar uma atualização (Release)
 

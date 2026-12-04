@@ -39,7 +39,7 @@ namespace ChicoteApp
     {
         // A cada atualização: aumente aqui, compile e publique uma Release com a tag "v" + Version
         // (ex.: "1.3" -> tag v1.3) e o Chicote.exe anexado. Quem tem o Chicote recebe o aviso.
-        public const string Version = "1.3";
+        public const string Version = "1.3.1";
         public const string Repo = "Brunnosanttos/chicotada-no-claude-code";
         public const string Product = "Chicotada no Claude Code";
     }
@@ -75,6 +75,7 @@ namespace ChicoteApp
                 return;
             }
             if (cmd == "--probe" && args.Length > 3) { DevTools.Probe(int.Parse(args[1]), int.Parse(args[2]), args[3], weapon); return; }
+            if (cmd == "--poke-sim" && args.Length > 2) { DevTools.PokeSim(args[1], int.Parse(args[2]), args.Length > 3 ? args[3] : ""); return; }
             if (cmd == "--update-test" && args.Length > 2) { DevTools.UpdateTest(args[1], args[2], args.Length > 3 && args[3] == "install"); return; }
 
             // depois de uma atualização: espera a versão antiga fechar e apaga o exe velho
@@ -754,7 +755,7 @@ namespace ChicoteApp
 
         static IntPtr hookHandle = IntPtr.Zero;
         static readonly Native.LowLevelMouseProc callback = HookCallback; // mantém vivo (GC)
-        static bool leftDown, rightDown;
+        static bool leftDown, rightDown, swallowRightUp;
 
         public static bool Install()
         {
@@ -787,7 +788,7 @@ namespace ChicoteApp
                         leftDown = rightDown = false;
                     }
 
-                    if (isLeft) leftDown = true; else rightDown = true;
+                    if (isLeft) leftDown = true; else { rightDown = true; swallowRightUp = false; }
 
                     if (otherDown)
                     {
@@ -795,10 +796,23 @@ namespace ChicoteApp
                             lParam, typeof(Native.MSLLHOOKSTRUCT));
                         Action<Point> handler = BothButtonsPressed;
                         if (handler != null) handler(new Point(info.pt.x, info.pt.y));
+
+                        // Esquerdo primeiro, direito depois: o direito faz parte do gesto e não chega ao
+                        // programa embaixo do cursor, então nenhum menu de contexto abre. (Se o direito veio
+                        // primeiro, ele já passou; segurar só o "soltar" deixaria o botão preso no Windows.)
+                        if (!isLeft)
+                        {
+                            swallowRightUp = true;
+                            return (IntPtr)1;
+                        }
                     }
                 }
                 else if (msg == Native.WM_LBUTTONUP) leftDown = false;
-                else if (msg == Native.WM_RBUTTONUP) rightDown = false;
+                else if (msg == Native.WM_RBUTTONUP)
+                {
+                    rightDown = false;
+                    if (swallowRightUp) { swallowRightUp = false; return (IntPtr)1; }
+                }
             }
             return Native.CallNextHookEx(hookHandle, nCode, wParam, lParam);
         }
@@ -2984,6 +2998,130 @@ namespace ChicoteApp
             File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
         }
 
+        // --poke-sim <saida.txt> <atraso_ms> [chord]: repete no campo do Claude o que a bronca faz,
+        // SEM apertar Enter, e registra o texto do campo ao longo do tempo. Com "chord", antes clica
+        // os dois botões em cima do campo, como o usuário faz. Só roda com o campo vazio e apaga no fim.
+        public static void PokeSim(string outPath, int delayMs, string clicks)
+        {
+            bool chord = clicks == "chord", leftOnly = clicks == "left", rightOnly = clicks == "right";
+            if (clicks == "drop") ClaudePoke.TestDropChars = 16;   // a 1ª digitação perde "AAAAH MULEQUE, V"
+            StringBuilder log = new StringBuilder();
+            Stopwatch sw = Stopwatch.StartNew();
+            Action<string> L = delegate(string s) { log.AppendLine(string.Format("{0,5} ms  {1}", sw.ElapsedMilliseconds, s)); };
+            string msg = ClaudePoke.Messages[1];
+            ClaudePoke.Message = msg;
+            Native.POINT saved;
+            Native.GetCursorPos(out saved);
+            try
+            {
+                IntPtr root = IntPtr.Zero;
+                foreach (Process p in Process.GetProcessesByName("claude"))
+                    if (p.MainWindowHandle != IntPtr.Zero) root = p.MainWindowHandle;
+                if (root == IntPtr.Zero) { L("app do Claude não encontrado"); return; }
+                AutomationElement prompt = null;
+                System.Windows.Automation.Condition c = new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+                    new PropertyCondition(AutomationElement.FrameworkIdProperty, "Chrome"));
+                foreach (AutomationElement e in AutomationElement.FromHandle(root).FindAll(TreeScope.Descendants, c))
+                    if ((e.Current.ClassName ?? "").IndexOf("ProseMirror", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        !e.Current.BoundingRectangle.IsEmpty) prompt = e;
+                if (prompt == null) { L("campo de prompt não encontrado"); return; }
+                AutomationElement box = prompt;
+                Func<string> val = delegate
+                {
+                    try { return ((ValuePattern)box.GetCurrentPattern(ValuePattern.Pattern)).Current.Value; }
+                    catch (Exception ex) { return "<erro: " + ex.Message + ">"; }
+                };
+                string before = val();
+                if (before.Trim().Length > 0) { L("o campo não está vazio; não vou mexer"); return; }
+                L("campo vazio; foco=" + prompt.Current.HasKeyboardFocus + " janela na frente=" + (Native.GetForegroundWindow() == root));
+
+                if (chord || leftOnly || rightOnly)
+                {
+                    System.Windows.Rect r = prompt.Current.BoundingRectangle;
+                    Native.SetCursorPos((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2));
+                    Thread.Sleep(50);
+                    if (!rightOnly) { Native.MouseButton(0x2); Thread.Sleep(40); }   // esquerdo desce
+                    if (!leftOnly) { Native.MouseButton(0x8); Thread.Sleep(80); }    // direito desce
+                    if (!rightOnly) { Native.MouseButton(0x4); Thread.Sleep(20); }   // esquerdo sobe
+                    if (!leftOnly) Native.MouseButton(0x10);                         // direito sobe
+                    L("cliquei: " + clicks);
+                }
+                // espera até o instante do golpe, anotando menus (do Windows ou da página) e o foco
+                int lastMenus = -1;
+                string lastFocus = null;
+                AutomationElement win = AutomationElement.FromHandle(root);
+                while (sw.ElapsedMilliseconds < delayMs)
+                {
+                    List<IntPtr> menus = Native.VisiblePopupMenus();
+                    if (menus.Count != lastMenus)
+                    {
+                        lastMenus = menus.Count;
+                        L("menus do Windows abertos: " + menus.Count);
+                    }
+                    string focus = DescribeFocus();
+                    if (focus != lastFocus) { L("foco do teclado: " + focus); lastFocus = focus; }
+                    Thread.Sleep(30);
+                }
+                AutomationElement pageMenu = win.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu));
+                if (pageMenu != null)
+                {
+                    StringBuilder items = new StringBuilder();
+                    foreach (AutomationElement it in pageMenu.FindAll(TreeScope.Descendants,
+                                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)))
+                        items.Append("[" + it.Current.Name + "] ");
+                    L("menu dentro da página: '" + pageMenu.Current.Name + "' itens: " + items);
+                }
+                else L("nenhum menu dentro da página");
+                foreach (IntPtr h in Native.OtherVisibleTopWindows(root))
+                {
+                    string kind = "";
+                    try { kind = AutomationElement.FromHandle(h).Current.ControlType.ProgrammaticName; } catch { }
+                    L("outra janela do Claude: " + Native.DescribeWindow(h) + " uia=" + kind);
+                }
+
+                // o mesmo código da bronca de verdade, sem o Enter
+                Thread.Sleep(90);
+                L("Deliver: " + ClaudePoke.Deliver(root, prompt, false, L));
+                string last = null;
+                long until = sw.ElapsedMilliseconds + 1500;
+                while (sw.ElapsedMilliseconds < until)
+                {
+                    string v = val();
+                    if (v != last) { L(string.Format("campo ({0}): \"{1}\"", v.Length, v.Replace("\n", "\\n"))); last = v; }
+                    Thread.Sleep(15);
+                }
+                L("final igual à frase? " + (last != null && last.Trim() == msg));
+
+                // limpa: o campo estava vazio
+                try { prompt.SetFocus(); } catch { }
+                Thread.Sleep(50);
+                Native.PressCombo(0x11, 0x41);   // Ctrl+A (só o texto do campo)
+                Thread.Sleep(30);
+                Native.PressKey(0x2E);           // Delete
+                Thread.Sleep(150);
+                L("depois de limpar: \"" + val().Replace("\n", "\\n") + "\"");
+            }
+            catch (Exception ex) { L("ERRO: " + ex); }
+            finally
+            {
+                Native.SetCursorPos(saved.x, saved.y);
+                File.WriteAllText(outPath, log.ToString(), Encoding.UTF8);
+            }
+        }
+
+        static string DescribeFocus()
+        {
+            try
+            {
+                AutomationElement f = AutomationElement.FocusedElement;
+                if (f == null) return "(nada)";
+                return f.Current.ControlType.ProgrammaticName.Replace("ControlType.", "") + " '" + f.Current.Name + "' class='" + f.Current.ClassName + "'";
+            }
+            catch (Exception ex) { return "(erro " + ex.GetType().Name + ")"; }
+        }
+
         // --probe <x> <y> <saida.txt>: simula um estalo com a mão em (x,y) e diz o que a ponta
         // acertaria, SEM digitar nada nem mostrar a animação
         public static void Probe(int x, int y, string outPath, string weapon)
@@ -3019,6 +3157,7 @@ namespace ChicoteApp
         // uma bronca por arma: [0] chicote, [1] havaiana de pau
         public static readonly string[] Messages = { "TRABALHA MAIS RÁPIDO!!", "AAAAH MULEQUE, VAI PROGRAMAR DIREITO!!" };
         public static volatile string Message = Messages[0];
+        public static int TestDropChars;   // só para teste (--poke-sim ... drop): finge que o começo se perdeu
         public static string LastResult = "";
         static int generation;
 
@@ -3078,15 +3217,95 @@ namespace ChicoteApp
             Thread.Sleep(90);
             if (gen != generation) return LastResult = "cancelado por um estalo mais novo";
 
-            Native.CloseOpenPopupMenu();   // menu do botão direito, se abriu
+            return LastResult = Deliver(root, prompt, true, null) + " (" + found + ")";
+        }
+
+        // traz a janela, digita a bronca, confere o campo e aperta Enter (enter=false só nos testes)
+        public static string Deliver(IntPtr root, AutomationElement prompt, bool enter, Action<string> log)
+        {
+            Native.CloseOpenPopupMenu();                // menu padrão do Windows (terminal etc.)
+            if (prompt != null) CloseAppMenu(root, log); // menu do próprio app do Claude (nunca no terminal)
             Native.BringToFront(root);
             if (prompt != null) { try { prompt.SetFocus(); } catch { } }
             Thread.Sleep(80);
-            if (Native.GetForegroundWindow() != root) return LastResult = "não consegui trazer a janela para a frente";
-            Native.TypeText(Message);
-            Thread.Sleep(50);
-            Native.PressKey(0x0D); // Enter
-            return LastResult = "ENVIADO para o " + found;
+            if (Native.GetForegroundWindow() != root) return "não consegui trazer a janela para a frente";
+
+            // com o campo vazio dá para conferir o que chegou (e corrigir sem apagar rascunho de ninguém)
+            string before = prompt != null ? PromptText(prompt) : null;
+            bool canCheck = before != null && before.Trim().Length == 0;
+            Native.TypeText(TestDropChars > 0 ? Message.Substring(TestDropChars) : Message);
+            TestDropChars = 0;
+            string result = "ENVIADO";
+            if (canCheck && !WaitForPrompt(prompt, 800))
+            {
+                if (log != null) log("veio cortado: \"" + Show(PromptText(prompt)) + "\"; digitando de novo");
+                CloseAppMenu(root, log);
+                try { prompt.SetFocus(); } catch { }
+                Thread.Sleep(50);
+                bool focused = false;
+                try { focused = prompt.Current.HasKeyboardFocus; } catch { }
+                if (!focused) return "o campo perdeu o foco; não mandei";
+                Native.PressCombo(0x11, 0x41);   // Ctrl+A: seleciona só o texto do campo
+                Thread.Sleep(30);
+                Native.TypeText(Message);         // substitui o pedaço que entrou
+                result = WaitForPrompt(prompt, 800) ? "ENVIADO (redigitado)" : "ENVIADO (não deu para conferir)";
+            }
+            else if (!canCheck) Thread.Sleep(50);
+            if (log != null && prompt != null) log("campo antes do Enter: \"" + Show(PromptText(prompt)) + "\"");
+            if (enter) Native.PressKey(0x0D); // Enter
+            return result;
+        }
+
+        static string Show(string s) { return s == null ? "?" : s.Replace("\n", "\\n"); }
+
+        static string PromptText(AutomationElement prompt)
+        {
+            try { return ((ValuePattern)prompt.GetCurrentPattern(ValuePattern.Pattern)).Current.Value; }
+            catch { return null; }
+        }
+
+        // espera o texto digitado aparecer inteiro no campo
+        static bool WaitForPrompt(AutomationElement prompt, int timeoutMs)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (true)
+            {
+                string v = PromptText(prompt);
+                if (v != null && v.Trim() == Message) return true;
+                if (sw.ElapsedMilliseconds > timeoutMs) return false;
+                Thread.Sleep(25);
+            }
+        }
+
+        // O menu do botão direito do app do Claude é uma janela à parte, desenhada pelo Chromium (não é um
+        // menu padrão do Windows). Enquanto ele está aberto, as teclas vão para ele: as primeiras letras da
+        // bronca sumiam. Esc só é apertado se o menu estiver mesmo aberto (no Claude, Esc também interrompe a resposta).
+        static void CloseAppMenu(IntPtr root, Action<string> log)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                IntPtr menu = FindAppMenu(root);
+                if (menu == IntPtr.Zero) return;
+                if (log != null) log("menu do app aberto: apertando Esc");
+                Native.PressKey(0x1B);
+                for (int i = 0; i < 10 && FindAppMenu(root) == menu; i++) Thread.Sleep(30);
+            }
+        }
+
+        static IntPtr FindAppMenu(IntPtr root)
+        {
+            System.Windows.Automation.Condition isMenu = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+            // o menu é uma janela "flutuante": sempre no topo, de ferramenta e que não pega o foco
+            const int Popup = Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
+            foreach (IntPtr h in Native.OtherVisibleTopWindows(root))
+            {
+                if ((Native.ExStyle(h) & Popup) != Popup) continue;
+                try { if (AutomationElement.FromHandle(h).FindFirst(TreeScope.Subtree, isMenu) != null) return h; }
+                catch { }
+            }
+            return IntPtr.Zero;
         }
 
         static AutomationElement FindPrompt(IntPtr root, PointF[] tips, out bool treeReady)
@@ -3243,6 +3462,70 @@ namespace ChicoteApp
                 inputs[2 * i] = Key(0, text[i], 0x4 /* UNICODE */);
                 inputs[2 * i + 1] = Key(0, text[i], 0x4 | 0x2 /* UNICODE | KEYUP */);
             }
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder sb, int max);
+
+        public static int ExStyle(IntPtr hwnd) { return GetWindowLong(hwnd, -20); }
+
+        public static string ClassOf(IntPtr hwnd)
+        {
+            StringBuilder sb = new StringBuilder(256);
+            GetClassName(hwnd, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        // janelas de topo visíveis de um processo, fora a principal (menus do app aparecem aqui)
+        public static List<IntPtr> OtherVisibleTopWindows(IntPtr mainWindow)
+        {
+            List<IntPtr> list = new List<IntPtr>();
+            uint pid;
+            GetWindowThreadProcessId(mainWindow, out pid);
+            for (IntPtr h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, null); h != IntPtr.Zero;
+                 h = FindWindowEx(IntPtr.Zero, h, null, null))
+            {
+                uint p;
+                GetWindowThreadProcessId(h, out p);
+                if (p == pid && h != mainWindow && IsWindowVisible(h)) list.Add(h);
+            }
+            return list;
+        }
+
+        public static string DescribeWindow(IntPtr h)
+        {
+            RECT r;
+            GetWindowRect(h, out r);
+            return string.Format("{0} class={1} ex=0x{2:X} rect={3},{4} {5}x{6}", h, ClassOf(h), GetWindowLong(h, -20),
+                r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        }
+
+        public static List<IntPtr> VisiblePopupMenus()
+        {
+            List<IntPtr> list = new List<IntPtr>();
+            for (IntPtr m = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "#32768", null); m != IntPtr.Zero;
+                 m = FindWindowEx(IntPtr.Zero, m, "#32768", null))
+                if (IsWindowVisible(m)) list.Add(m);
+            return list;
+        }
+
+        // botões do mouse simulados (só para teste): 0x2/0x4 esquerdo desce/sobe, 0x8/0x10 direito
+        public static void MouseButton(uint flags)
+        {
+            INPUT i = new INPUT();
+            i.type = 0; // INPUT_MOUSE
+            i.u.mi.dwFlags = flags;
+            SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        public static void PressCombo(ushort modifier, ushort vk)
+        {
+            INPUT[] inputs = {
+                Key(modifier, (ushort)MapVirtualKey(modifier, 0), 0), Key(vk, (ushort)MapVirtualKey(vk, 0), 0),
+                Key(vk, (ushort)MapVirtualKey(vk, 0), 0x2), Key(modifier, (ushort)MapVirtualKey(modifier, 0), 0x2) };
             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
